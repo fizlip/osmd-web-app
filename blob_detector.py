@@ -92,6 +92,13 @@ def annotate(frame, blobs):
             cv2.line(frame, (x, cy - 4), (x, cy + 4), color, t)
         for y in range(cy % 50, h, 50):
             cv2.line(frame, (cx - 4, y), (cx + 4, y), color, t)
+    size = f"{w}x{h}"
+    (sw, sh), _ = cv2.getTextSize(size, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 3)
+    org = (w - sw - 8, h - 8)
+    cv2.putText(frame, size, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(frame, size, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (255, 255, 255), 1, cv2.LINE_AA)
     for b in blobs:
         c = (round(b.x), round(b.y))
         cv2.circle(frame, c, max(round(b.radius), 4), (0, 0, 255), 2)
