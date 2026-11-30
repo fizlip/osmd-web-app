@@ -86,9 +86,11 @@ def annotate(frame, blobs):
     for color, t in (((0, 0, 0), 3), ((255, 255, 255), 1)):
         cv2.line(frame, (0, cy), (w - 1, cy), color, t)
         cv2.line(frame, (cx, 0), (cx, h - 1), color, t)
-        for x in range(0, w, 50):
+        # ticks every 50 units of the centre-origin coordinate system:
+        # cx%50 etc. keeps each tick exactly on a multiple of 50
+        for x in range(cx % 50, w, 50):
             cv2.line(frame, (x, cy - 4), (x, cy + 4), color, t)
-        for y in range(0, h, 50):
+        for y in range(cy % 50, h, 50):
             cv2.line(frame, (cx - 4, y), (cx + 4, y), color, t)
     for b in blobs:
         c = (round(b.x), round(b.y))
