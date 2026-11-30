@@ -39,7 +39,10 @@ a browser and relays it to an Arduino over USB serial.
   R/G/B channel histograms; `GET /api/blob-stats` returns the per-channel
   mean intensity inside the largest blob together with the frame's actual
   exposure/gain — the page plots these as an intensity-vs-exposure scatter
-  graph. A "capture image" button saves the current
+  graph. The detection threshold and minimum blob area can be tuned live
+  via `POST /api/blob-settings` (sliders in the calibration panel);
+  lowering the threshold makes detection more sensitive — larger blobs,
+  and detection at shorter exposures — at the cost of more false blobs. A "capture image" button saves the current
   annotated frame (blob overlay included) to
   `images/<YYYY-MM-DD>/<HH-MM-SS-ms>.jpg` via `POST /api/capture`.
   Without OpenCV installed the stream still works, just without the overlay.

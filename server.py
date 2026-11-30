@@ -345,6 +345,17 @@ class CameraManager:
     def blob_stats(self):
         return dict(self._blob_stats) if self._blob_stats else None
 
+    def blob_settings(self):
+        """Detector tuning: threshold (raw level all 4 samples of a 2x2 cell
+        must reach) and min_area (preview px). -> merged with defaults."""
+        return {"threshold": self.blob_args.get(
+                    "threshold", blob_detector.THRESHOLD),
+                "min_area": self.blob_args.get(
+                    "min_area", blob_detector.MIN_AREA)}
+
+    def set_blob_settings(self, settings):
+        self.blob_args.update(settings)
+
     def histogram(self):
         """R/G/B channel histograms of the latest raw frame, or None."""
         if self._bayer is None or blob_detector is None:
@@ -526,6 +537,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, s)
         elif self.path == "/api/steps":
             self._steps()
+        elif self.path == "/api/blob-settings":
+            if blob_detector is None:
+                self._send_json(503, {"error": "blob detection unavailable"})
+            else:
+                self._send_json(200, self.camera.blob_settings())
         elif self.path == "/api/blob-stats":
             s = self.camera.blob_stats()
             if s is None:
@@ -600,6 +616,8 @@ class Handler(BaseHTTPRequestHandler):
             self._rotate(data)
         elif self.path == "/api/configure":
             self._configure(data)
+        elif self.path == "/api/blob-settings":
+            self._blob_settings(data)
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -666,6 +684,33 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 break
         self._send_json(200, {"ok": ok, "response": "\n".join(lines)})
+
+    def _blob_settings(self, data):
+        """{"threshold": 0..sensor max, "min_area": px} — live detector
+        tuning, same as the --blob-* flags but without restarting."""
+        max_level = (1 << self.camera._bit_depth) - 1
+        try:
+            settings = {}
+            if "threshold" in data:
+                v = data["threshold"]
+                if isinstance(v, bool) or not (0 <= float(v) <= max_level):
+                    raise ValueError("threshold")
+                settings["threshold"] = int(float(v))
+            if "min_area" in data:
+                v = data["min_area"]
+                if isinstance(v, bool) or not (1 <= float(v) <= 1e6):
+                    raise ValueError("min_area")
+                settings["min_area"] = int(float(v))
+        except (ValueError, TypeError):
+            self._send_json(400, {"error": "expected 'threshold' (0-"
+                                  f"{max_level}) and/or 'min_area' (1+)"})
+            return
+        if not settings:
+            self._send_json(400, {"error": "expected 'threshold' "
+                                          "and/or 'min_area'"})
+            return
+        self.camera.set_blob_settings(settings)
+        self._send_json(200, {"ok": True, **self.camera.blob_settings()})
 
     def _steps(self):
         """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK'. Falls back to

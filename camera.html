@@ -99,6 +99,16 @@
     <span class="val" id="gainVal"></span>
   </label>
   <label>
+    blob threshold
+    <input id="thresh" type="range" min="0" max="1023" step="1" value="700">
+    <span class="val" id="threshVal"></span>
+  </label>
+  <label>
+    min blob area
+    <input id="minArea" type="number" min="1" step="1" value="80"
+           style="width:4.5rem"> px
+  </label>
+  <label>
     capture every
     <input id="interval" type="number" min="0.5" step="any" value="5"
            style="width:4.5rem"> s
@@ -161,6 +171,33 @@
   exp.addEventListener('change', send);
   gain.addEventListener('input', showValues);
   gain.addEventListener('change', send);
+
+  // --- blob detector tuning: threshold slider + min-area input ---
+  const thresh = document.getElementById('thresh');
+  const threshVal = document.getElementById('threshVal');
+  const minArea = document.getElementById('minArea');
+  const showBlob = () => threshVal.textContent = thresh.value;
+
+  async function sendBlob() {
+    try {
+      await fetch('/api/blob-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threshold: Number(thresh.value),
+                               min_area: Number(minArea.value) }),
+      });
+    } catch { /* ignore: slider drags are best-effort */ }
+  }
+  thresh.addEventListener('input', showBlob);
+  thresh.addEventListener('change', sendBlob);
+  minArea.addEventListener('change', sendBlob);
+  fetch('/api/blob-settings').then(r => r.json()).then(s => {
+    if (s.error) return;
+    if (s.threshold != null) thresh.value = s.threshold;
+    if (s.min_area != null) minArea.value = s.min_area;
+    showBlob();
+  }).catch(() => {});
+  showBlob();
 
   document.getElementById('calibrate').addEventListener('click', () => {
     controls.classList.toggle('hidden');
