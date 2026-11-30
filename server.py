@@ -203,6 +203,7 @@ class CameraManager:
         self._bayer = None            # latest raw frame (sensor levels)
         self._bayer_pattern = "RGGB"  # synthetic capture is RGGB
         self._bit_depth = 10
+        self._blob_stats = None       # latest blob channel means + exposure
 
     @property
     def available(self):
@@ -305,6 +306,10 @@ class CameraManager:
             else:
                 capture = blob_detector.synthetic_capture(self.size, t)
                 self._bayer = capture[1]
+                self._update_blob_stats(
+                    capture[1],
+                    {"ExposureTime": self._ctrl["exposure_us"] or 10000,
+                     "AnalogueGain": self._ctrl["gain"] or 1})
                 self._publish(self._detect(*capture), "image/jpeg")
             time.sleep(0.4)
 
@@ -315,12 +320,30 @@ class CameraManager:
         try:
             frame = request.make_array("main")
             raw = request.make_array("raw").view(np.uint16)
-            scaler_crop = request.get_metadata()["ScalerCrop"]
+            meta = request.get_metadata()
+            scaler_crop = meta["ScalerCrop"]
         finally:
             request.release()
         bayer = raw[:, :self._raw_width] >> self._raw_shift  # drop row padding
         self._bayer = bayer  # new array owned by us; safe after release()
+        self._update_blob_stats(bayer, meta)
         return self._detect(frame, bayer, self._crop_limits, scaler_crop)
+
+    def _update_blob_stats(self, bayer, meta):
+        """Per-channel mean inside the largest saturated blob, tagged with
+        the exposure that produced the frame. -> self._blob_stats"""
+        means = blob_detector.blob_channel_means(
+            bayer, self._bayer_pattern,
+            self.blob_args.get("threshold", blob_detector.THRESHOLD))
+        stats = {"exposure_us": meta.get("ExposureTime"),
+                 "gain": meta.get("AnalogueGain"),
+                 "bit_depth": self._bit_depth}
+        if means:
+            stats.update(means)
+        self._blob_stats = stats
+
+    def blob_stats(self):
+        return dict(self._blob_stats) if self._blob_stats else None
 
     def histogram(self):
         """R/G/B channel histograms of the latest raw frame, or None."""
@@ -503,6 +526,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, s)
         elif self.path == "/api/steps":
             self._steps()
+        elif self.path == "/api/blob-stats":
+            s = self.camera.blob_stats()
+            if s is None:
+                self._send_json(503, {"error": "no frame captured yet"})
+            else:
+                self._send_json(200, s)
         elif self.path == "/api/histogram":
             hist = self.camera.histogram()
             if hist is None:

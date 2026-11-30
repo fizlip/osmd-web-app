@@ -51,16 +51,23 @@ def raw_to_frame(raw_size, crop_limits, scaler_crop, frame_size):
     return tuple(k), tuple(o)
 
 
-def detect_blobs(bayer, threshold=THRESHOLD, min_area=MIN_AREA,
-                 scale=(1.0, 1.0), offset=(0.0, 0.0)):
-    """Return the saturated blobs in a raw Bayer frame (uint16 sensor
-    levels), largest first, mapped to the frame by raw * scale + offset."""
+def _saturation_mask(bayer, threshold):
+    """Cell-level mask: 255 for each 2x2 Bayer cell where all four samples
+    reach threshold. Specks are removed and pinholes filled."""
     h, w = bayer.shape[0] // 2 * 2, bayer.shape[1] // 2 * 2
     cells = bayer[:h, :w].reshape(h // 2, 2, w // 2, 2).min(axis=(1, 3))
     mask = np.where(cells >= threshold, 255, 0).astype(np.uint8)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)   # drop specks
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)  # fill pinholes
+    return mask
+
+
+def detect_blobs(bayer, threshold=THRESHOLD, min_area=MIN_AREA,
+                 scale=(1.0, 1.0), offset=(0.0, 0.0)):
+    """Return the saturated blobs in a raw Bayer frame (uint16 sensor
+    levels), largest first, mapped to the frame by raw * scale + offset."""
+    mask = _saturation_mask(bayer, threshold)
     n, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
     # cell c spans raw pixels 2c and 2c+1, so its centre is raw 2c + 0.5
     kx, ky = 2 * scale[0], 2 * scale[1]
@@ -131,6 +138,24 @@ def bayer_pattern(format_name):
     if not m:
         raise ValueError(f"cannot determine Bayer order from {format_name!r}")
     return m.group(0)
+
+
+def blob_channel_means(bayer, pattern, threshold=THRESHOLD):
+    """Mean raw level of each channel's samples inside the largest
+    saturated blob -> {"r", "g", "b"}, or None when nothing is saturated."""
+    mask = _saturation_mask(bayer, threshold)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if n < 2:
+        return None
+    sel = labels == 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    h, w = bayer.shape[0] // 2 * 2, bayer.shape[1] // 2 * 2
+    b2 = bayer[:h, :w]
+    means = {}
+    for ch, offs in BAYER_OFFSETS[pattern].items():
+        samples = np.concatenate(
+            [b2[dy::2, dx::2][sel] for dy, dx in offs])
+        means[ch] = float(samples.mean())
+    return means
 
 
 def channel_histograms(bayer, pattern, bit_depth):

@@ -35,7 +35,11 @@ a browser and relays it to an Arduino over USB serial.
   The `/camera` page also has auto-exposure and auto-white-balance
   toggles plus exposure-time and gain sliders, sent to
   `POST /api/camera-settings` (useful for making the scene dark while the
-  laser spot stays saturated). A "capture image" button saves the current
+  laser spot stays saturated). `GET /api/histogram` returns raw
+  R/G/B channel histograms; `GET /api/blob-stats` returns the per-channel
+  mean intensity inside the largest blob together with the frame's actual
+  exposure/gain — the page plots these as an intensity-vs-exposure scatter
+  graph. A "capture image" button saves the current
   annotated frame (blob overlay included) to
   `images/<YYYY-MM-DD>/<HH-MM-SS-ms>.jpg` via `POST /api/capture`.
   Without OpenCV installed the stream still works, just without the overlay.

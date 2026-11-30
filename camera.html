@@ -31,7 +31,7 @@
   .hidden { display: none; }
   #controls.hidden { display: none; }  /* beats #controls' display:flex */
   #controls.disabled input[type="range"] { opacity: .35; }
-  #hist { max-width: 100%; background: #fafafa; }
+  #hist, #scatter { max-width: 100%; background: #fafafa; }
   .btn-row { display: flex; align-items: center; }
   #capture, #calibrate, #images {
     font: inherit; font-size: .85rem; padding: 1rem 1rem; margin-top: .2rem;
@@ -78,6 +78,7 @@
   </button>
 </div>
 <canvas id="hist" width="512" height="140" class="hidden"></canvas>
+<canvas id="scatter" width="512" height="140" class="hidden"></canvas>
 <div id="status"></div>
 
 <div id="controls" class="hidden">
@@ -164,6 +165,7 @@
   document.getElementById('calibrate').addEventListener('click', () => {
     controls.classList.toggle('hidden');
     hist.classList.toggle('hidden');
+    scatter.classList.toggle('hidden');
   });
 
   fetch('/api/camera-settings').then(r => r.json()).then(s => {
@@ -221,10 +223,60 @@
     hctx.setLineDash([]);
   }
 
+  // --- scatter: blob channel means vs. exposure, from /api/blob-stats ---
+  const scatter = document.getElementById('scatter');
+  const sctx = scatter.getContext('2d');
+  const points = [];          // {exposure_us, r, g, b, bit_depth}
+  const LOG_MIN = 2, LOG_SPAN = 4;  // x axis: 10^2..10^6 us
+
+  function drawScatter() {
+    const W = scatter.width, H = scatter.height;
+    const LEFT = 34, TOP = 16, BOT = 16;
+    const pw = W - LEFT - 4, ph = H - TOP - BOT;
+    const xmax = points.length ? (1 << points[points.length-1].bit_depth) - 1
+                               : 1023;
+    sctx.clearRect(0, 0, W, H);
+    sctx.font = '10px system-ui';
+    sctx.fillStyle = '#888';
+    sctx.fillText('blob mean vs exposure (log x)', LEFT, 10);
+    // frame + ticks: y = 0..xmax quarters, x = decades of us
+    sctx.strokeStyle = '#ccc'; sctx.beginPath();
+    for (let t = 0; t <= 4; t++) {
+      const y = TOP + ph - t * ph / 4;
+      sctx.moveTo(LEFT - 3, y); sctx.lineTo(LEFT, y);
+      sctx.fillText(Math.round(t * xmax / 4), 2, y + 3);
+      const x = LEFT + t * pw / 4;
+      sctx.moveTo(x, TOP + ph); sctx.lineTo(x, TOP + ph + 3);
+      const us = Math.pow(10, LOG_MIN + t * LOG_SPAN / 4);
+      sctx.fillText(fmtExp(us), Math.min(x - 8, W - 40), H - 4);
+    }
+    sctx.stroke();
+    for (const p of points) {
+      const x = LEFT + (Math.log10(p.exposure_us) - LOG_MIN)
+                     / LOG_SPAN * pw;
+      if (x < LEFT || x > W) continue;
+      for (const [key, color] of [['r', '#d00'], ['g', '#0a0'], ['b', '#00d']]) {
+        const y = TOP + ph - p[key] / xmax * ph;
+        sctx.fillStyle = color;
+        sctx.beginPath();
+        sctx.arc(x, y, 2.2, 0, 2 * Math.PI);
+        sctx.fill();
+      }
+    }
+  }
+
   function pollHist() {
     if (!hist.classList.contains('hidden')) {
       fetch('/api/histogram').then(r => r.ok ? r.json() : null)
         .then(d => { if (d) drawHist(d); }).catch(() => {});
+      fetch('/api/blob-stats').then(r => r.ok ? r.json() : null)
+        .then(d => {
+          if (d && 'r' in d) {
+            points.push(d);
+            if (points.length > 400) points.shift();
+            drawScatter();
+          }
+        }).catch(() => {});
     }
     setTimeout(pollHist, 1500);
   }
