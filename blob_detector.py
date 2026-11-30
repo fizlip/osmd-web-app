@@ -78,9 +78,18 @@ def detect_blobs(bayer, threshold=THRESHOLD, min_area=MIN_AREA,
 
 
 def annotate(frame, blobs):
-    """Draw each blob's outline, centroid and (x, y) label onto frame.
-    Labels are relative to the frame centre, so (0, 0) is mid-viewport."""
+    """Draw the centre axes, then each blob's outline, centroid and (x, y)
+    label onto frame. Labels are relative to the frame centre, so (0, 0) is
+    mid-viewport; y grows downward (image coordinates)."""
     h, w = frame.shape[:2]
+    cx, cy = w // 2, h // 2
+    for color, t in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+        cv2.line(frame, (0, cy), (w - 1, cy), color, t)
+        cv2.line(frame, (cx, 0), (cx, h - 1), color, t)
+        for x in range(0, w, 50):
+            cv2.line(frame, (x, cy - 4), (x, cy + 4), color, t)
+        for y in range(0, h, 50):
+            cv2.line(frame, (cx - 4, y), (cx + 4, y), color, t)
     for b in blobs:
         c = (round(b.x), round(b.y))
         cv2.circle(frame, c, max(round(b.radius), 4), (0, 0, 255), 2)
