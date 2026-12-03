@@ -25,6 +25,7 @@ whatever order they arrive, or the response deadline passes.
 """
 
 import argparse
+import csv
 import html
 import io
 import json
@@ -515,6 +516,71 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": "not found"})
 
+    def _send_logs(self):
+        """Browser for the per-day capture logs: /logs lists the days that
+        have a log.csv, /logs/<day> renders it as a table, ?download serves
+        the raw CSV as an attachment."""
+        from urllib.parse import urlsplit, parse_qs
+        url = urlsplit(self.path)
+        rel = url.path.removeprefix("/logs").lstrip("/")
+        download = "download" in parse_qs(url.query)
+        root = IMAGES_DIR.resolve()
+        target = (root / rel).resolve()
+        if target != root and root not in target.parents:
+            self._send_json(404, {"error": "not found"})
+            return
+        style = ('<style>body{font-family:system-ui;margin:2rem}'
+                 'a{color:#000}'
+                 'table{border-collapse:collapse;margin-top:.5rem;'
+                 'font-variant-numeric:tabular-nums;font-size:.85rem}'
+                 'td,th{border:1px solid #ddd;padding:.15rem .6rem;'
+                 'text-align:left}</style>')
+        if rel:
+            log = target / "log.csv" if target.is_dir() else None
+            if log is None or not log.is_file():
+                self._send_json(404, {"error": "not found"})
+                return
+            if download:
+                body = log.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv")
+                self.send_header("Content-Disposition",
+                                 f'attachment; filename="log-{rel}.csv"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            with log.open() as f:
+                rows = list(csv.reader(f))
+            table = "".join(
+                "<tr>" + "".join(
+                    f'<{"th" if i == 0 else "td"}>{html.escape(c)}'
+                    f'</{"th" if i == 0 else "td"}>' for c in r)
+                + "</tr>" for i, r in enumerate(rows))
+            body = (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
+                    f'<title>logs/{rel}</title>{style}</head><body>'
+                    f'<h3>logs/{rel}</h3>'
+                    f'<a href="/logs">&larr; logs</a>'
+                    f'<a href="/logs/{rel}?download=1">download csv</a>'
+                    f'<table>{table}</table>'
+                    '</body></html>')
+            self._send_page(body.encode())
+        else:
+            days = sorted((d.name for d in root.iterdir()
+                           if d.is_dir() and (d / "log.csv").is_file()),
+                          reverse=True)
+            links = "".join(
+                f'<div><a href="/logs/{d}">{d}</a> '
+                f'<a href="/logs/{d}?download=1" '
+                f'style="font-size:.8rem;color:#888">csv</a></div>'
+                for d in days)
+            body = (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
+                    f'<title>logs</title>{style}</head><body>'
+                    f'<h3>logs</h3>'
+                    f'<a href="/camera">&larr; camera</a>{links}'
+                    '</body></html>')
+            self._send_page(body.encode())
+
     def _send_html(self, path: Path):
         body = path.read_bytes()
         self.send_response(200)
@@ -572,6 +638,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(CONFIGURE_HTML)
         elif self.path.startswith("/images"):
             self._send_images(self.path.removeprefix("/images").lstrip("/"))
+        elif self.path.split("?")[0].startswith("/logs"):
+            self._send_logs()
         elif self.path.startswith("/libs/"):
             self._send_lib(self.path.removeprefix("/libs/"))
         elif self.path == "/api/stream":

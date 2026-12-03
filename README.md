@@ -24,7 +24,9 @@ a browser and relays it to an Arduino over USB serial.
   images, and every capture appends `file, pol_steps, pol_enc, az_steps,
   az_enc, pol_deg, az_deg, pol_delta, az_delta, last_cmd` (the last
   serial command sent, e.g. the move that produced this position) to that
-  day's `log.csv` in `images/<YYYY-MM-DD>/`.
+  day's `log.csv` in `images/<YYYY-MM-DD>/`. `GET /logs` browses the logs
+  in the UI (linked from the navbar): each day renders as a table at
+  `/logs/<day>` and downloads as CSV via `/logs/<day>?download=1`.
 - The serial port is opened once and kept open (opening `/dev/ttyACM0` toggles
   DTR, which resets the Arduino — re-opening per click would reset it every time)
 - Camera: `GET /camera` serves a page showing the Pi Camera via an MJPEG
