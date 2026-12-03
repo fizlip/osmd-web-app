@@ -22,8 +22,10 @@ a browser and relays it to an Arduino over USB serial.
   `/configure` via `POST /api/position-scale`; counts are relative to
   power-on). The angle is drawn on the stream and baked into captured
   images, and every capture appends `file, pol_steps, pol_enc, az_steps,
-  az_enc, pol_deg, az_deg, pol_delta, az_delta, last_cmd` (the last
-  serial command sent, e.g. the move that produced this position) to that
+  az_enc, pol_deg, az_deg, pol_delta, az_delta, last_cmd, blob_x, blob_y`
+  (the last serial command sent, e.g. the move that produced this
+  position; blob_x/blob_y are the largest blob's centre in centre-origin
+  frame pixels — empty when nothing was detected) to that
   day's `log.csv` in `images/<YYYY-MM-DD>/`. `GET /logs` browses the logs
   in the UI (linked from the navbar): each day renders as a table at
   `/logs/<day>` and downloads as CSV via `/logs/<day>?download=1`.

@@ -299,13 +299,13 @@ class CameraManager:
                     buf.seek(0)
                     buf.truncate(0)
                     self._picam.capture_file(buf, format="jpeg")
-                    data = buf.getvalue()
+                    jpeg, blobs = buf.getvalue(), None
                 else:
-                    data = self._capture_and_detect()
+                    jpeg, blobs = self._capture_and_detect()
             except Exception:
                 time.sleep(1)
                 continue
-            self._publish(data, "image/jpeg")
+            self._publish(jpeg, "image/jpeg", blobs=blobs)
             time.sleep(self.interval)
 
     def _simulate_loop(self):
@@ -320,7 +320,8 @@ class CameraManager:
                     capture[1],
                     {"ExposureTime": self._ctrl["exposure_us"] or 10000,
                      "AnalogueGain": self._ctrl["gain"] or 1})
-                self._publish(self._detect(*capture), "image/jpeg")
+                jpeg, blobs = self._detect_with_blobs(*capture)
+                self._publish(jpeg, "image/jpeg", blobs=blobs)
             time.sleep(0.4)
 
     def _capture_and_detect(self):
@@ -337,7 +338,14 @@ class CameraManager:
         bayer = raw[:, :self._raw_width] >> self._raw_shift  # drop row padding
         self._bayer = bayer  # new array owned by us; safe after release()
         self._update_blob_stats(bayer, meta)
-        return self._detect(frame, bayer, self._crop_limits, scaler_crop)
+        return self._detect_with_blobs(
+            frame, bayer, self._crop_limits, scaler_crop)
+
+    def _detect_with_blobs(self, *args):
+        """_detect plus the blob list, so publishes can pair frame+blobs."""
+        jpeg, blobs = blob_detector.process(
+            *args, pos_text=self._pos_text(), **self.blob_args)
+        return jpeg, blobs
 
     def _update_blob_stats(self, bayer, meta):
         """Per-channel mean inside the largest saturated blob, tagged with
@@ -375,12 +383,6 @@ class CameraManager:
                 **blob_detector.channel_histograms(
                     self._bayer, self._bayer_pattern, self._bit_depth)}
 
-    def _detect(self, frame, bayer, crop_limits, scaler_crop):
-        """JPEG of frame with each blob and its (x, y) drawn on it."""
-        return blob_detector.process(frame, bayer, crop_limits, scaler_crop,
-                                     pos_text=self._pos_text(),
-                                     **self.blob_args)[0]
-
     def set_positions(self, motors):
         """Cache the latest STEPS counts, {motor: {"steps", "enc"}}."""
         self._positions.update(motors)
@@ -400,23 +402,24 @@ class CameraManager:
         with self._cond:
             return self._seq
 
-    def save_capture(self, data, mime, positions, last_cmd=""):
+    def save_capture(self, data, mime, positions, last_cmd="", blobs=None):
         """Write frame bytes to images/<YYYY-MM-DD>/ and append a row to that
         folder's log.csv (filename, raw steps/enc per motor, degrees from the
-        encoder counts, last serial command). -> Path"""
+        encoder counts, last serial command, largest blob's centre). -> Path"""
         ext = ".jpg" if mime == "image/jpeg" else ".png"
         now = datetime.now()
         day_dir = IMAGES_DIR / now.strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
         path = day_dir / (now.strftime("%H-%M-%S-%f")[:-3] + ext)
         path.write_bytes(data)
-        self._log_capture(path, positions, last_cmd)
+        self._log_capture(path, positions, last_cmd, blobs)
         return path
 
     _LOG_HEADER = ("file,pol_steps,pol_enc,az_steps,az_enc,"
-                   "pol_deg,az_deg,pol_delta,az_delta,last_cmd")
+                   "pol_deg,az_deg,pol_delta,az_delta,last_cmd,"
+                   "blob_x,blob_y")
 
-    def _log_capture(self, path, positions, last_cmd=""):
+    def _log_capture(self, path, positions, last_cmd="", blobs=None):
         log = path.parent / "log.csv"
         if log.exists():
             # migrate older logs whose header lacks the newest columns:
@@ -445,19 +448,26 @@ class CameraManager:
                 m = positions.get(motor)
                 cells.append(m["steps"] - m["enc"] if m else "")
             cells.append(f'"{last_cmd.replace(chr(34), chr(34)*2)}"')
+            # largest blob's centre, centre-origin px like the overlay labels
+            if blobs:
+                cells += [round(blobs[0].x - self.size[0] / 2, 1),
+                          round(blobs[0].y - self.size[1] / 2, 1)]
+            else:
+                cells += ["", ""]
             f.write(",".join(str(c) for c in cells) + "\n")
 
-    def _publish(self, data, mime):
+    def _publish(self, data, mime, blobs=None):
         with self._cond:
-            self._frame = (data, mime)
+            self._frame = (data, mime, blobs)
             self._seq += 1
             self._cond.notify_all()
 
     def wait_frame(self, after_seq, timeout=10.0):
-        """Block until a frame newer than after_seq exists. -> (data, mime, seq)"""
+        """Block until a frame newer than after_seq exists.
+        -> (data, mime, blobs, seq)"""
         with self._cond:
             if not self._cond.wait_for(lambda: self._seq > after_seq, timeout):
-                return None, None, after_seq
+                return None, None, None, after_seq
             return *self._frame, self._seq
 
 
@@ -616,7 +626,7 @@ class Handler(BaseHTTPRequestHandler):
         seq = 0
         try:
             while True:
-                data, mime, seq = self.camera.wait_frame(seq)
+                data, mime, _, seq = self.camera.wait_frame(seq)
                 if data is None:
                     break  # camera stopped producing frames
                 self.wfile.write(
@@ -731,12 +741,13 @@ class Handler(BaseHTTPRequestHandler):
         self._read_positions()  # fresh counts for the overlay + log row
         # take a frame rendered after the position update, so its baked-in
         # text is current (seq snapshot must come after _read_positions)
-        data, mime, _ = self.camera.wait_frame(self.camera.seq, timeout=3)
+        data, mime, blobs, _ = self.camera.wait_frame(self.camera.seq,
+                                                    timeout=3)
         if data is None:
             self._send_json(503, {"error": "no frame captured yet"})
             return
         path = self.camera.save_capture(data, mime, self.camera._positions,
-                                        last_cmd)
+                                        last_cmd, blobs)
         self._send_json(200, {"ok": True,
                               "path": str(path.relative_to(
                                       IMAGES_DIR.parent))})
