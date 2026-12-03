@@ -413,13 +413,26 @@ class CameraManager:
         self._log_capture(path, positions, last_cmd)
         return path
 
+    _LOG_HEADER = ("file,pol_steps,pol_enc,az_steps,az_enc,"
+                   "pol_deg,az_deg,pol_delta,az_delta,last_cmd")
+
     def _log_capture(self, path, positions, last_cmd=""):
         log = path.parent / "log.csv"
-        new = not log.exists()
+        if log.exists():
+            # migrate older logs whose header lacks the newest columns:
+            # rewrite with the current header, padding short rows
+            lines = log.read_text().splitlines()
+            if not lines:
+                log.write_text(self._LOG_HEADER + "\n")
+            elif lines[0] != self._LOG_HEADER:
+                cols = self._LOG_HEADER.count(",")
+                log.write_text("\n".join(
+                    [self._LOG_HEADER]
+                    + [l + "," * max(0, cols - l.count(","))
+                       for l in lines[1:]]) + "\n")
+        else:
+            log.write_text(self._LOG_HEADER + "\n")
         with log.open("a") as f:
-            if new:
-                f.write("file,pol_steps,pol_enc,az_steps,az_enc,"
-                        "pol_deg,az_deg,pol_delta,az_delta,last_cmd\n")
             cells = [path.name]
             for motor in ("DET_POL", "DET_AZ"):
                 m = positions.get(motor)
@@ -431,7 +444,7 @@ class CameraManager:
             for motor in ("DET_POL", "DET_AZ"):
                 m = positions.get(motor)
                 cells.append(m["steps"] - m["enc"] if m else "")
-            cells.append(f'"{last_cmd}"')  # quoted: may contain '; ' etc.
+            cells.append(f'"{last_cmd.replace(chr(34), chr(34)*2)}"')
             f.write(",".join(str(c) for c in cells) + "\n")
 
     def _publish(self, data, mime):
