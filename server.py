@@ -61,6 +61,9 @@ CAMERA_HTML = Path(__file__).with_name("camera.html")
 CONFIGURE_HTML = Path(__file__).with_name("configure.html")
 LIBS_DIR = Path(__file__).with_name("libs")
 IMAGES_DIR = Path(__file__).with_name("images")
+# steps (and encoder counts) per degree, per motor — counts are relative to
+# power-on. Editable live via POST /api/position-scale and the /configure page
+STEPS_PER_DEG = {"DET_POL": 80.0, "DET_AZ": 9.4}
 
 
 def format_angle(angle: float) -> str:
@@ -111,7 +114,10 @@ class SerialManager:
         with self._lock:
             if self.simulate:
                 time.sleep(0.2)
-                lines = [f"SIMULATED: {c}" for c in commands] + acks
+                lines = [f"SIMULATED: {c}" for c in commands]
+                lines += ["480,475" if c.startswith("STEPS") else ""
+                          for c in commands]
+                lines = [l for l in lines if l] + acks
                 return True, "\n".join(lines)
             try:
                 self._ensure_open()
@@ -204,6 +210,7 @@ class CameraManager:
         self._bayer_pattern = "RGGB"  # synthetic capture is RGGB
         self._bit_depth = 10
         self._blob_stats = None       # latest blob channel means + exposure
+        self._positions = {}          # motor -> {"steps", "enc"} latest counts
 
     @property
     def available(self):
@@ -368,22 +375,60 @@ class CameraManager:
     def _detect(self, frame, bayer, crop_limits, scaler_crop):
         """JPEG of frame with each blob and its (x, y) drawn on it."""
         return blob_detector.process(frame, bayer, crop_limits, scaler_crop,
+                                     pos_text=self._pos_text(),
                                      **self.blob_args)[0]
 
-    def save_capture(self):
-        """Write the latest annotated frame to images/<YYYY-MM-DD>/.
-        -> Path, or None if no frame has been captured yet."""
+    def set_positions(self, motors):
+        """Cache the latest STEPS counts, {motor: {"steps", "enc"}}."""
+        self._positions.update(motors)
+
+    def _pos_text(self):
+        """'pol X.Xdeg  az Y.Ydeg' from the cached encoder counts (the
+        measured position), or None until a STEPS reply has been seen."""
+        parts = []
+        for label, motor in (("pol", "DET_POL"), ("az", "DET_AZ")):
+            m = self._positions.get(motor)
+            if m:
+                parts.append(f"{label} {m['enc'] / STEPS_PER_DEG[motor]:.1f}deg")
+        return "  ".join(parts) or None
+
+    @property
+    def seq(self):
         with self._cond:
-            if self._frame is None:
-                return None
-            data, mime = self._frame
+            return self._seq
+
+    def save_capture(self, data, mime, positions):
+        """Write frame bytes to images/<YYYY-MM-DD>/ and append a row to that
+        folder's log.csv (filename, raw steps/enc per motor, degrees from the
+        encoder counts). -> Path"""
         ext = ".jpg" if mime == "image/jpeg" else ".png"
         now = datetime.now()
         day_dir = IMAGES_DIR / now.strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
         path = day_dir / (now.strftime("%H-%M-%S-%f")[:-3] + ext)
         path.write_bytes(data)
+        self._log_capture(path, positions)
         return path
+
+    def _log_capture(self, path, positions):
+        log = path.parent / "log.csv"
+        new = not log.exists()
+        with log.open("a") as f:
+            if new:
+                f.write("file,pol_steps,pol_enc,az_steps,az_enc,"
+                        "pol_deg,az_deg,pol_delta,az_delta\n")
+            cells = [path.name]
+            for motor in ("DET_POL", "DET_AZ"):
+                m = positions.get(motor)
+                cells += ([m["steps"], m["enc"]] if m else ["", ""])
+            for motor in ("DET_POL", "DET_AZ"):
+                m = positions.get(motor)
+                cells.append(f"{m['enc'] / STEPS_PER_DEG[motor]:.2f}"
+                             if m else "")
+            for motor in ("DET_POL", "DET_AZ"):
+                m = positions.get(motor)
+                cells.append(m["steps"] - m["enc"] if m else "")
+            f.write(",".join(str(c) for c in cells) + "\n")
 
     def _publish(self, data, mime):
         with self._cond:
@@ -537,6 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, s)
         elif self.path == "/api/steps":
             self._steps()
+        elif self.path == "/api/position-scale":
+            self._send_json(200, dict(STEPS_PER_DEG))
         elif self.path == "/api/blob-settings":
             if blob_detector is None:
                 self._send_json(503, {"error": "blob detection unavailable"})
@@ -596,12 +643,16 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _capture(self):
-        path = self.camera.save_capture()
-        if path is None:
+        self._read_positions()  # fresh counts for the overlay + log row
+        # take a frame rendered after the position update, so its baked-in
+        # text is current (seq snapshot must come after _read_positions)
+        data, mime, _ = self.camera.wait_frame(self.camera.seq, timeout=3)
+        if data is None:
             self._send_json(503, {"error": "no frame captured yet"})
-        else:
-            self._send_json(200, {"ok": True,
-                                  "path": str(path.relative_to(
+            return
+        path = self.camera.save_capture(data, mime, self.camera._positions)
+        self._send_json(200, {"ok": True,
+                              "path": str(path.relative_to(
                                       IMAGES_DIR.parent))})
 
     def do_POST(self):
@@ -618,6 +669,8 @@ class Handler(BaseHTTPRequestHandler):
             self._configure(data)
         elif self.path == "/api/blob-settings":
             self._blob_settings(data)
+        elif self.path == "/api/position-scale":
+            self._position_scale(data)
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -651,6 +704,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         ok, response = self.manager.send(commands)
+        if ok:
+            self._read_positions()  # keep the position overlay current
         self._send_json(200, {"ok": ok, "response": response})
 
     def _configure(self, data):
@@ -712,9 +767,10 @@ class Handler(BaseHTTPRequestHandler):
         self.camera.set_blob_settings(settings)
         self._send_json(200, {"ok": True, **self.camera.blob_settings()})
 
-    def _steps(self):
-        """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK'. Falls back to
-        the reply's last two integers if no '<n>,<n>' line is found."""
+    def _read_positions(self):
+        """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK' (falls back to
+        the reply's last two integers). Feeds the camera's position overlay.
+        -> (ok, {motor: {"steps", "enc"}}, reply_text)"""
         motors, lines, ok = {}, [], True
         for motor in ("DET_POL", "DET_AZ"):
             ok, text = self.manager.send(f"STEPS {motor}", acks=["OK"])
@@ -726,8 +782,33 @@ class Handler(BaseHTTPRequestHandler):
                     else [int(n) for n in re.findall(r"-?\d+", text)][-2:])
             if len(nums) >= 2:
                 motors[motor] = {"steps": nums[0], "enc": nums[1]}
-        self._send_json(200, {"ok": ok, "motors": motors,
-                              "response": "\n".join(lines)})
+        if motors:
+            self.camera.set_positions(motors)
+        return ok, motors, "\n".join(lines)
+
+    def _steps(self):
+        ok, motors, text = self._read_positions()
+        self._send_json(200, {"ok": ok, "motors": motors, "response": text})
+
+    def _position_scale(self, data):
+        """{"DET_POL": 80, "DET_AZ": 9.4} — steps/encoder counts per degree,
+        used to turn STEPS counts into logged angles."""
+        try:
+            updates = {}
+            for motor, v in data.items():
+                if (motor not in STEPS_PER_DEG or isinstance(v, bool)
+                        or not (0 < float(v) <= 1e6)):
+                    raise ValueError(motor)
+                updates[motor] = float(v)
+        except (ValueError, TypeError, AttributeError):
+            self._send_json(400, {"error": "expected positive numbers for "
+                                          "DET_POL and/or DET_AZ"})
+            return
+        if not updates:
+            self._send_json(400, {"error": "expected motor scale values"})
+            return
+        STEPS_PER_DEG.update(updates)
+        self._send_json(200, {"ok": True, **STEPS_PER_DEG})
 
 
 def main():

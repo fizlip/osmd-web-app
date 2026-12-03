@@ -28,6 +28,7 @@
   #send:active { background: #2c53cc; }
   #status { min-height: 1.2em; font-size: .85rem; color: #888; white-space: pre-wrap; }
   #status.err { color: #c00; }
+  .note { font-size: .8rem; color: #888; max-width: 18rem; text-align: center; }
   nav {
     position: fixed; top: 0; left: 0;
     display: flex; gap: 1rem; padding: .7rem 1rem;
@@ -66,6 +67,16 @@
 
 <button id="send">Send</button>
 <div id="status"></div>
+
+<table>
+  <tr><th></th><th>steps per degree</th></tr>
+  <tr><td class="motor">DET_POL</td>
+      <td><input id="pol-scale" type="number" step="any" min="0.001"></td></tr>
+  <tr><td class="motor">DET_AZ</td>
+      <td><input id="az-scale" type="number" step="any" min="0.001"></td></tr>
+</table>
+<div class="note">used to convert STEPS counts into logged angles
+(counts are relative to power-on)</div>
 
 <script>
 const statusEl = document.getElementById('status');
@@ -112,6 +123,24 @@ document.getElementById('send').addEventListener('click', async () => {
     statusEl.className = 'err';
   }
 });
+
+// --- steps-per-degree scale (position logging); saved on change ---
+const scaleEls = { DET_POL: document.getElementById('pol-scale'),
+                   DET_AZ: document.getElementById('az-scale') };
+fetch('/api/position-scale').then(r => r.json()).then(s => {
+  for (const [m, el] of Object.entries(scaleEls))
+    if (s[m] != null) el.value = s[m];
+}).catch(() => {});
+for (const [motor, el] of Object.entries(scaleEls))
+  el.addEventListener('change', () => {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v) || v <= 0) return;
+    fetch('/api/position-scale', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [motor]: v }),
+    }).catch(() => {});
+  });
 </script>
 </body>
 </html>

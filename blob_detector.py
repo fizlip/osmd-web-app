@@ -84,10 +84,11 @@ def detect_blobs(bayer, threshold=THRESHOLD, min_area=MIN_AREA,
     return sorted(blobs, key=lambda b: b.area, reverse=True)
 
 
-def annotate(frame, blobs):
+def annotate(frame, blobs, pos_text=None):
     """Draw the centre axes, then each blob's outline, centroid and (x, y)
     label onto frame. Labels are relative to the frame centre, so (0, 0) is
-    mid-viewport; y grows downward (image coordinates)."""
+    mid-viewport; y grows downward (image coordinates). pos_text (e.g.
+    'pol 30.1deg  az -45.0deg') is drawn top-left when given."""
     h, w = frame.shape[:2]
     cx, cy = w // 2, h // 2
     for color, t in (((0, 0, 0), 3), ((255, 255, 255), 1)):
@@ -106,6 +107,12 @@ def annotate(frame, blobs):
                 (0, 0, 0), 3, cv2.LINE_AA)
     cv2.putText(frame, size, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1, cv2.LINE_AA)
+    if pos_text:
+        org = (8, 18)
+        cv2.putText(frame, pos_text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(frame, pos_text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (255, 255, 255), 1, cv2.LINE_AA)
     for b in blobs:
         c = (round(b.x), round(b.y))
         cv2.circle(frame, c, max(round(b.radius), 4), (0, 0, 255), 2)
@@ -169,13 +176,13 @@ def channel_histograms(bayer, pattern, bit_depth):
 
 
 def process(frame, bayer, crop_limits, scaler_crop,
-            threshold=THRESHOLD, min_area=MIN_AREA):
+            threshold=THRESHOLD, min_area=MIN_AREA, pos_text=None):
     """Detect blobs in bayer, draw them on frame, and JPEG-encode the frame.
     -> (jpeg_bytes, blobs)"""
     scale, offset = raw_to_frame(bayer.shape[::-1], crop_limits, scaler_crop,
                                  frame.shape[1::-1])
     blobs = detect_blobs(bayer, threshold, min_area, scale, offset)
-    ok, jpeg = cv2.imencode(".jpg", annotate(frame, blobs))
+    ok, jpeg = cv2.imencode(".jpg", annotate(frame, blobs, pos_text))
     if not ok:
         raise RuntimeError("JPEG encoding failed")
     return jpeg.tobytes(), blobs
