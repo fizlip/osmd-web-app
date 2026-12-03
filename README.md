@@ -22,8 +22,9 @@ a browser and relays it to an Arduino over USB serial.
   `/configure` via `POST /api/position-scale`; counts are relative to
   power-on). The angle is drawn on the stream and baked into captured
   images, and every capture appends `file, pol_steps, pol_enc, az_steps,
-  az_enc, pol_deg, az_deg, pol_delta, az_delta` to that day's `log.csv`
-  in `images/<YYYY-MM-DD>/`.
+  az_enc, pol_deg, az_deg, pol_delta, az_delta, last_cmd` (the last
+  serial command sent, e.g. the move that produced this position) to that
+  day's `log.csv` in `images/<YYYY-MM-DD>/`.
 - The serial port is opened once and kept open (opening `/dev/ttyACM0` toggles
   DTR, which resets the Arduino — re-opening per click would reset it every time)
 - Camera: `GET /camera` serves a page showing the Pi Camera via an MJPEG

@@ -87,6 +87,7 @@ class SerialManager:
         self.simulate = simulate
         self._ser = None
         self._lock = threading.Lock()
+        self._last_commands = []  # most recent commands written (for logging)
 
     @property
     def connected(self) -> bool:
@@ -112,6 +113,7 @@ class SerialManager:
         if acks is None:
             acks = [expected_ack(c) for c in commands]
         with self._lock:
+            self._last_commands = list(commands)
             if self.simulate:
                 time.sleep(0.2)
                 lines = [f"SIMULATED: {c}" for c in commands]
@@ -397,26 +399,26 @@ class CameraManager:
         with self._cond:
             return self._seq
 
-    def save_capture(self, data, mime, positions):
+    def save_capture(self, data, mime, positions, last_cmd=""):
         """Write frame bytes to images/<YYYY-MM-DD>/ and append a row to that
         folder's log.csv (filename, raw steps/enc per motor, degrees from the
-        encoder counts). -> Path"""
+        encoder counts, last serial command). -> Path"""
         ext = ".jpg" if mime == "image/jpeg" else ".png"
         now = datetime.now()
         day_dir = IMAGES_DIR / now.strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
         path = day_dir / (now.strftime("%H-%M-%S-%f")[:-3] + ext)
         path.write_bytes(data)
-        self._log_capture(path, positions)
+        self._log_capture(path, positions, last_cmd)
         return path
 
-    def _log_capture(self, path, positions):
+    def _log_capture(self, path, positions, last_cmd=""):
         log = path.parent / "log.csv"
         new = not log.exists()
         with log.open("a") as f:
             if new:
                 f.write("file,pol_steps,pol_enc,az_steps,az_enc,"
-                        "pol_deg,az_deg,pol_delta,az_delta\n")
+                        "pol_deg,az_deg,pol_delta,az_delta,last_cmd\n")
             cells = [path.name]
             for motor in ("DET_POL", "DET_AZ"):
                 m = positions.get(motor)
@@ -428,6 +430,7 @@ class CameraManager:
             for motor in ("DET_POL", "DET_AZ"):
                 m = positions.get(motor)
                 cells.append(m["steps"] - m["enc"] if m else "")
+            cells.append(f'"{last_cmd}"')  # quoted: may contain '; ' etc.
             f.write(",".join(str(c) for c in cells) + "\n")
 
     def _publish(self, data, mime):
@@ -643,6 +646,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _capture(self):
+        last_cmd = "; ".join(self.manager._last_commands)
         self._read_positions()  # fresh counts for the overlay + log row
         # take a frame rendered after the position update, so its baked-in
         # text is current (seq snapshot must come after _read_positions)
@@ -650,7 +654,8 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             self._send_json(503, {"error": "no frame captured yet"})
             return
-        path = self.camera.save_capture(data, mime, self.camera._positions)
+        path = self.camera.save_capture(data, mime, self.camera._positions,
+                                        last_cmd)
         self._send_json(200, {"ok": True,
                               "path": str(path.relative_to(
                                       IMAGES_DIR.parent))})
@@ -771,6 +776,9 @@ class Handler(BaseHTTPRequestHandler):
         """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK' (falls back to
         the reply's last two integers). Feeds the camera's position overlay.
         -> (ok, {motor: {"steps", "enc"}}, reply_text)"""
+        # STEPS reads are internal polling: keep the last *real* command in
+        # _last_commands so captures log e.g. the move, not this query
+        saved = self.manager._last_commands
         motors, lines, ok = {}, [], True
         for motor in ("DET_POL", "DET_AZ"):
             ok, text = self.manager.send(f"STEPS {motor}", acks=["OK"])
@@ -782,6 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                     else [int(n) for n in re.findall(r"-?\d+", text)][-2:])
             if len(nums) >= 2:
                 motors[motor] = {"steps": nums[0], "enc": nums[1]}
+        self.manager._last_commands = saved
         if motors:
             self.camera.set_positions(motors)
         return ok, motors, "\n".join(lines)
