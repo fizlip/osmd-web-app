@@ -108,11 +108,8 @@ def annotate(frame, blobs, pos_text=None):
     cv2.putText(frame, size, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1, cv2.LINE_AA)
     if pos_text:
-        org = (8, 18)
-        cv2.putText(frame, pos_text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(frame, pos_text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(frame, pos_text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5, (255, 255, 255), 1, cv2.LINE_AA)
     for b in blobs:
         c = (round(b.x), round(b.y))
         cv2.circle(frame, c, max(round(b.radius), 4), (0, 0, 255), 2)
