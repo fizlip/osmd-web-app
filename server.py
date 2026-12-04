@@ -12,7 +12,9 @@ Serves a single-page UI plus a small JSON API:
                          -> writes "DET_POL_ABS:30\n" then "DET_AZ_ABS:-45\n"
                          and returns {"ok": bool, "response": "..."}
                          Either field may be omitted; "angle" is a legacy
-                         alias for "polar".
+                         alias for "polar". "light_polar"/"light_azimuth"
+                         drive the light source the same way
+                         (LIGHT_POL_ABS / LIGHT_AZ_ABS).
     POST /api/configure {"maxv": {"DET_POL": 600}, "maxa": {"DET_AZ": 30}}
                          -> sends "MAXV <motor> <v>" / "MAXA <motor> <v>"
                          per entry; each ends with a bare "OK" after its
@@ -787,17 +789,20 @@ class Handler(BaseHTTPRequestHandler):
             if polar is None:
                 polar = angle_of("angle")  # legacy single-axis clients
             azimuth = angle_of("azimuth")
+            light_polar = angle_of("light_polar")
+            light_azimuth = angle_of("light_azimuth")
         except (ValueError, TypeError):
             self._send_json(400, {"error": "angles must be finite numbers"})
             return
 
-        commands = []
-        if polar is not None:
-            commands.append(f"DET_POL_ABS:{format_angle(polar)}")
-        if azimuth is not None:
-            commands.append(f"DET_AZ_ABS:{format_angle(azimuth)}")
+        commands = [f"{head}:{format_angle(a)}" for head, a in (
+            ("DET_POL_ABS", polar), ("DET_AZ_ABS", azimuth),
+            ("LIGHT_POL_ABS", light_polar), ("LIGHT_AZ_ABS", light_azimuth),
+        ) if a is not None]
         if not commands:
-            self._send_json(400, {"error": "expected 'polar' and/or 'azimuth'"})
+            self._send_json(400, {"error": "expected 'polar', 'azimuth', "
+                                          "'light_polar' and/or "
+                                          "'light_azimuth'"})
             return
 
         ok, response = self.manager.send(commands)
@@ -872,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
         # _last_commands so captures log e.g. the move, not this query
         saved = self.manager._last_commands
         motors, lines, ok = {}, [], True
-        for motor in ("DET_POL", "DET_AZ"):
+        for motor in ("DET_POL", "DET_AZ", "LIGHT_POL", "LIGHT_AZ"):
             ok, text = self.manager.send(f"STEPS {motor}", acks=["OK"])
             lines.append(text)
             if not ok:

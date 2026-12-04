@@ -13,8 +13,28 @@ a browser and relays it to an Arduino over USB serial.
   firmware moves both motors in parallel (either field may be omitted;
   `angle` is a legacy alias for `polar`). The reply is read until each
   command's `<motor> OK` ack (`DET_POL OK`, `DET_AZ OK`) has been seen,
-  and the combined text is returned
-- Telemetry: `GET /api/steps` sends `STEPS DET_POL` and `STEPS DET_AZ` and
+  and the combined text is returned. `light_polar` / `light_azimuth`
+  drive the BRDF light source the same way (`LIGHT_POL_ABS`,
+  `LIGHT_AZ_ABS`, acked by `LIGHT_POL OK` / `LIGHT_AZ OK`)
+- Components: the scene shows the detector (blue marker, inner ring) and
+  the light source (orange marker, outer ring). Press a marker to select
+  and drag it; the inputs, Sweep, Zero and Send act only on the selected
+  component. On desktop, sidebar checkboxes ("Inner ring", "Outer ring",
+  "Grating") hide a component, which also excludes it from selection and
+  Send
+- Grating: a visual-only component for the grating test — a plane at the
+  center emitting `count` rays symmetric about its normal, `spacing`
+  degrees apart, out to the sphere surface. Polar tilts the plane about
+  the horizontal axis; "fan" rotates the ray fan (and the grating's
+  rulings, perpendicular to it) about the normal. Rays that would leave
+  at ≥90° are skipped. The grating has no motor, so Send/Sweep are
+  hidden while it's selected; it starts hidden and is shown via its
+  sidebar checkbox. While the grating is selected, a table lists each
+  drawn ray's offset and the detector polar/azimuth needed to catch it;
+  tapping a ray's endpoint dot (or clicking its table row) parks the
+  detector marker on that hit point — Send then moves it, as usual
+- Telemetry: `GET /api/steps` sends `STEPS DET_POL`, `STEPS DET_AZ`,
+  `STEPS LIGHT_POL` and `STEPS LIGHT_AZ` and
   parses each reply's `<steps>,<enc_count>` tuple; the controls page
   shows them (with the steps-encoder delta) after every successful move
 - Position logging: encoder counts are converted to degrees with

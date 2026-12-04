@@ -47,6 +47,24 @@
     font-weight: 600;
     color: #4172ff;
   }
+  #sidebar { display: none; }
+  @media (min-width: 1024px) {
+    #sidebar {
+      display: block; position: fixed;
+      top: 3rem; left: 0; bottom: 0; width: 9.5rem;
+      padding: .5rem 1rem; font-size: .85rem;
+      background: #fff; border-right: 1px solid #eee;
+      overflow-y: auto;
+    }
+    body { padding-left: 10.5rem; }
+    #sidebar summary { font-weight: 600; padding: .3rem 0; cursor: pointer; }
+    #sidebar details a, #sidebar .ph {
+      display: block; padding: .25rem 0 .25rem 1.2rem;
+      color: #888; text-decoration: none;
+    }
+    #sidebar details a.here { color: #000; font-weight: 600; }
+    #sidebar .ph { color: #bbb; }
+  }
 </style>
 </head>
 <body>
@@ -58,6 +76,21 @@
   <a href="/configure">configure</a>
   <a href="/logs">logs</a>
 </nav>
+
+<aside id="sidebar">
+  <details open>
+    <summary>Components</summary>
+    <a href="/">controls</a>
+    <a href="/camera" class="here">camera</a>
+    <a href="/configure">configure</a>
+    <a href="/logs">logs</a>
+  </details>
+  <details>
+    <summary>Scripts</summary>
+    <span class="ph">script 1</span>
+    <span class="ph">script 2</span>
+  </details>
+</aside>
 
 <img id="cam" src="/api/stream" alt="live camera feed">
 <div class="btn-row">

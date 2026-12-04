@@ -10,7 +10,8 @@
   body {
     background: #fff; color: #000;
     font-family: system-ui, -apple-system, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: safe center;  /* top-aligns when content overflows */
     gap: 1.25rem; padding: 1rem;
     -webkit-user-select: none; user-select: none;
   }
@@ -43,10 +44,11 @@
   #telemetry {
     font-size: .85rem; color: #888;
     font-variant-numeric: tabular-nums;
-    display: flex; flex-direction: column; gap: .15rem;
+    display: flex; flex-wrap: wrap; justify-content: center;
+    gap: .15rem 1.5rem;
   }
-  #telemetry .trow { display: flex; gap: 1rem; align-items: baseline; }
-  #telemetry .motor { font-weight: 600; color: #000; width: 4.5rem; }
+  #telemetry .trow { display: flex; gap: .5rem; align-items: baseline; white-space: nowrap; }
+  #telemetry .motor { font-weight: 600; color: #000; }
   #telemetry b { font-weight: 400; color: #000; }
   nav {
     position: fixed; top: 0; left: 0;
@@ -59,6 +61,38 @@
     font-weight: 600;
     color: #4172ff;
   }
+  #sidebar { display: none; }
+  @media (min-width: 1024px) {
+    #sidebar {
+      display: block; position: fixed;
+      top: 3rem; left: 0; bottom: 0; width: 9.5rem;
+      padding: .5rem 1rem; font-size: .85rem;
+      background: #fff; border-right: 1px solid #eee;
+      overflow-y: auto;
+    }
+    body { padding-left: 10.5rem; }
+    #sidebar summary { font-weight: 600; padding: .3rem 0; cursor: pointer; }
+    #sidebar .ph { display: block; padding: .25rem 0 .25rem 1.2rem; color: #bbb; }
+    #sidebar details label {
+      display: flex; align-items: center; gap: .4rem;
+      padding: .25rem 0 .25rem 1.2rem; color: #444; cursor: pointer;
+    }
+  }
+  .swatch, #readout .dot {
+    display: inline-block; width: .6rem; height: .6rem; border-radius: 50%;
+  }
+  #readout .dot { margin-right: .5rem; vertical-align: middle; }
+  .buttons button:disabled, .angle:disabled { opacity: .4; cursor: default; }
+  [hidden] { display: none !important; }  /* beats .buttons' display:flex */
+  #gratingNote { font-size: .8rem; color: #888; }
+  #rayTable {
+    border-collapse: collapse; font-size: .8rem; color: #444;
+    font-variant-numeric: tabular-nums;
+  }
+  #rayTable th { font-weight: 400; color: #888; }
+  #rayTable td, #rayTable th { padding: .1rem .55rem; text-align: right; }
+  #rayTable tbody tr { cursor: pointer; }
+  #rayTable tbody tr:hover td { background: #f2f2f2; }
 </style>
 </head>
 <body>
@@ -71,43 +105,78 @@
   <a href="/logs">logs</a>
 </nav>
 
+<aside id="sidebar">
+  <details open>
+    <summary>Components</summary>
+    <label><input type="checkbox" data-comp="detector" checked>
+      <span class="swatch" style="background:#4172ff"></span>Inner ring</label>
+    <label><input type="checkbox" data-comp="light" checked>
+      <span class="swatch" style="background:#ff8a00"></span>Outer ring</label>
+    <label><input type="checkbox" data-comp="grating">
+      <span class="swatch" style="background:#2ec949"></span>Grating</label>
+  </details>
+  <details>
+    <summary>Scripts</summary>
+    <span class="ph">script 1</span>
+    <span class="ph">script 2</span>
+  </details>
+</aside>
+
 <canvas id="sphere"></canvas>
-<div id="readout"></div>
+<div id="readout"><span class="dot" id="selDot"></span><span id="readoutText"></span></div>
 
 <div class="buttons">
   <span class="lbl">polar</span>
   <input class="angle" id="polarInput" type="number" step="any" value="0">
   <button data-axis="polar" data-delta="-45">-45&deg;</button>
   <button data-axis="polar" data-delta="45">+45&deg;</button>
-  <button class="sweep" data-axis="polar">Sweep</button>
+  <button class="sweep ring-only" data-axis="polar">Sweep</button>
 </div>
-<div class="buttons">
+<div class="buttons ring-only">
   <span class="lbl">azimuth</span>
   <input class="angle" id="azInput" type="number" step="any" value="0">
   <button data-axis="azimuth" data-delta="-45">-45&deg;</button>
   <button data-axis="azimuth" data-delta="45">+45&deg;</button>
   <button class="sweep" data-axis="azimuth">Sweep</button>
 </div>
+<div class="buttons grating-only" hidden>
+  <span class="lbl">fan</span>
+  <input class="angle" id="rollInput" type="number" step="any" value="0">
+  <button data-axis="roll" data-delta="-45">-45&deg;</button>
+  <button data-axis="roll" data-delta="45">+45&deg;</button>
+</div>
+<div class="buttons grating-only" hidden>
+  <span class="lbl">rays</span>
+  <input class="angle" id="countInput" type="number" min="1" max="181" step="1" value="5">
+  <span class="lbl">spacing</span>
+  <input class="angle" id="spacingInput" type="number" min="0" step="any" value="10">
+</div>
+<div id="gratingNote" class="grating-only" hidden></div>
+<table id="rayTable" class="grating-only" hidden>
+  <thead><tr><th>offset</th><th>polar</th><th>azimuth</th></tr></thead>
+  <tbody></tbody>
+</table>
 <div class="buttons">
-  <button id="send">Send</button>
+  <button id="send" class="ring-only">Send</button>
   <button id="zero">Zero</button>
 </div>
 
 <div id="status"></div>
 
+<!-- steps / encoder per motor, then steps-enc delta -->
 <div id="telemetry">
-  <div class="trow">
-    <span class="motor">DET_POL</span>
-    <span>steps <b id="pol-steps">–</b></span>
-    <span>enc <b id="pol-enc">–</b></span>
-    <span>&Delta; <b id="pol-delta">–</b></span>
-  </div>
-  <div class="trow">
-    <span class="motor">DET_AZ</span>
-    <span>steps <b id="az-steps">–</b></span>
-    <span>enc <b id="az-enc">–</b></span>
-    <span>&Delta; <b id="az-delta">–</b></span>
-  </div>
+  <div class="trow"><span class="motor">DET_POL</span>
+    <span><b id="pol-steps">–</b>/<b id="pol-enc">–</b></span>
+    <span>&Delta;<b id="pol-delta">–</b></span></div>
+  <div class="trow"><span class="motor">DET_AZ</span>
+    <span><b id="az-steps">–</b>/<b id="az-enc">–</b></span>
+    <span>&Delta;<b id="az-delta">–</b></span></div>
+  <div class="trow"><span class="motor">LIGHT_POL</span>
+    <span><b id="lpol-steps">–</b>/<b id="lpol-enc">–</b></span>
+    <span>&Delta;<b id="lpol-delta">–</b></span></div>
+  <div class="trow"><span class="motor">LIGHT_AZ</span>
+    <span><b id="laz-steps">–</b>/<b id="laz-enc">–</b></span>
+    <span>&Delta;<b id="laz-delta">–</b></span></div>
 </div>
 
 <script type="module">
@@ -115,21 +184,26 @@ import * as THREE from './libs/three.module.min.js';
 import { OrbitControls } from './libs/OrbitControls.js';
 
 const canvas = document.getElementById('sphere');
-const readout = document.getElementById('readout');
+const readoutText = document.getElementById('readoutText');
+const selDot = document.getElementById('selDot');
 const statusEl = document.getElementById('status');
 const polarInput = document.getElementById('polarInput');
 const azInput = document.getElementById('azInput');
+const rollInput = document.getElementById('rollInput');
+const countInput = document.getElementById('countInput');
+const spacingInput = document.getElementById('spacingInput');
+const gratingNote = document.getElementById('gratingNote');
+const rayTable = document.getElementById('rayTable');
 
 // polar: elevation (-180..180, 0 = front equator, +90 = north pole)
 // azimuth: orbit around vertical (-180..180, 0 = right limb, +90 = back)
-let polar = 0, azimuth = 0;
-let markerDrag = false, controls = null;
+let dragComp = null, controls = null;
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setClearColor(0xffffff);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
-camera.position.set(1.7, 0.9, 2.9);
+camera.position.set(1.7, 0.9, 2.9).multiplyScalar(1.2);  // room for the outer ring
 camera.lookAt(0, 0, 0);
 
 function normalize(a) {
@@ -184,19 +258,20 @@ scene.add(new THREE.LineLoop(
 
 // the physical ring = annulus band extruded both ways along its normal
 // (sharp edges on both faces; hugs the sphere surface)
-const ringShape = new THREE.Shape();
-ringShape.absarc(0, 0, 1.035, 0, Math.PI * 2, false);
-const ringHole = new THREE.Path();
-ringHole.absarc(0, 0, 0.965, 0, Math.PI * 2, true);
-ringShape.holes.push(ringHole);
-const ringGeo = new THREE.ExtrudeGeometry(ringShape, {
-  depth: 0.03, bevelEnabled: false, curveSegments: 128,
-});
-ringGeo.translate(0, 0, -0.015);  // center the extrusion on the ring plane
-const ringMesh = new THREE.Mesh(
-  ringGeo,
-  new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide }));
-scene.add(ringMesh);
+function makeRing(inner, outer) {
+  const ringShape = new THREE.Shape();
+  ringShape.absarc(0, 0, outer, 0, Math.PI * 2, false);
+  const ringHole = new THREE.Path();
+  ringHole.absarc(0, 0, inner, 0, Math.PI * 2, true);
+  ringShape.holes.push(ringHole);
+  const ringGeo = new THREE.ExtrudeGeometry(ringShape, {
+    depth: 0.03, bevelEnabled: false, curveSegments: 128,
+  });
+  ringGeo.translate(0, 0, -0.015);  // center the extrusion on the ring plane
+  return new THREE.Mesh(
+    ringGeo,
+    new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide }));
+}
 
 // xyz axis guides through the origin (x red, y green, z blue)
 function axis(dir, color) {
@@ -215,105 +290,336 @@ zeroMark.position.copy(pt(0, 0)).multiplyScalar(1.01);
 zeroMark.rotation.y = Math.PI / 2;  // tangent to the surface at +x
 scene.add(zeroMark);
 
-// marker: a small block, always drawn on top so the target stays visible
-const MARKER_COLOR = 0x4172ff;
-const marker = new THREE.Mesh(
-  new THREE.BoxGeometry(0.09, 0.09, 0.09),
-  new THREE.MeshBasicMaterial({
-    color: MARKER_COLOR, depthTest: false, transparent: true,
-  }));
-marker.renderOrder = 10;
-scene.add(marker);
+// a component = a ring (rotated by its azimuth) carrying a marker at its
+// polar angle along the ring. detector: inner ring on the sphere surface;
+// light: the BRDF light source on an outer ring around it
+function makeComponent({ label, color, inner, outer, keys }) {
+  const group = new THREE.Group();
+  scene.add(group);
+  const ring = makeRing(inner, outer);
+  group.add(ring);
 
-// line sticking out of the marker along the surface normal
-const normalGeo = new THREE.BufferGeometry().setFromPoints(
-  [new THREE.Vector3(), new THREE.Vector3()]);
-const normalLine = new THREE.Line(
-  normalGeo,
-  new THREE.LineBasicMaterial({
-    color: MARKER_COLOR, depthTest: false, transparent: true,
-  }));
-normalLine.renderOrder = 9;
-scene.add(normalLine);
+  // marker: a small block, always drawn on top so the target stays visible
+  const marker = new THREE.Mesh(
+    new THREE.BoxGeometry(0.09, 0.09, 0.09),
+    new THREE.MeshBasicMaterial({
+      color, depthTest: false, transparent: true,
+    }));
+  marker.renderOrder = 10;
+  // invisible, larger hit target so the marker is easy to grab by touch
+  marker.add(new THREE.Mesh(
+    new THREE.SphereGeometry(0.13, 12, 8),
+    new THREE.MeshBasicMaterial({ visible: false })));
+  group.add(marker);
+
+  // line sticking out of the marker along the surface normal
+  const normalGeo = new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(), new THREE.Vector3()]);
+  const normalLine = new THREE.Line(
+    normalGeo,
+    new THREE.LineBasicMaterial({
+      color, depthTest: false, transparent: true,
+    }));
+  normalLine.renderOrder = 9;
+  group.add(normalLine);
+
+  return { kind: 'ring', label, color, keys, group, ring, marker, normalGeo,
+           radius: (inner + outer) / 2, polar: 0, azimuth: 0, shown: true };
+}
+
+// optical grating at the center (visual only, no motor): a plane whose
+// normal points at polar 0 / azimuth 0 when untilted, emitting `count` rays
+// spaced `spacing` degrees apart, symmetric about the normal, out to the
+// sphere surface. polar tilts it about the horizontal (z) axis; roll
+// rotates the fan (and the rulings, perpendicular to it) about the normal
+const GRATING_SIZE = 0.35;
+const dotGeo = new THREE.SphereGeometry(0.025, 12, 8);
+function makeGrating(color) {
+  const onTop = { color, depthTest: false, transparent: true };
+  const group = new THREE.Group();      // rotation.z = polar tilt
+  group.visible = false;
+  scene.add(group);
+  const rollGroup = new THREE.Group();  // rotation.x = roll about the normal (+x)
+  group.add(rollGroup);
+
+  // body: the plane (in local y-z, normal +x) with its outline and rulings
+  const body = new THREE.Group();
+  rollGroup.add(body);
+  const planeGeo = new THREE.PlaneGeometry(GRATING_SIZE, GRATING_SIZE);
+  planeGeo.rotateY(Math.PI / 2);
+  const plane = new THREE.Mesh(planeGeo, new THREE.MeshBasicMaterial({
+    ...onTop, opacity: 0.3, side: THREE.DoubleSide }));
+  plane.renderOrder = 8;
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(planeGeo), new THREE.LineBasicMaterial(onTop));
+  edges.renderOrder = 9;
+  // rulings run along z, perpendicular to the fan (which lies in x-y)
+  const h = GRATING_SIZE / 2, rulePts = [];
+  for (let y = -h + 0.035; y < h; y += 0.035)
+    rulePts.push(new THREE.Vector3(0, y, -h), new THREE.Vector3(0, y, h));
+  const rulings = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(rulePts),
+    new THREE.LineBasicMaterial({ ...onTop, opacity: 0.6 }));
+  rulings.renderOrder = 9;
+  body.add(plane, edges, rulings);
+
+  const rays = new THREE.Group();
+  rollGroup.add(rays);
+  return { kind: 'grating', label: 'Grating', color, group, rollGroup, body,
+           plane, rays, lineMat: new THREE.LineBasicMaterial(onTop),
+           dotMat: new THREE.MeshBasicMaterial(onTop),
+           polar: 0, roll: 0, count: 5, spacing: 10, clipped: 0, shown: false };
+}
+
+// ray k sits at (k - (count-1)/2) * spacing from the normal; rays at 90°
+// or more would run along or behind the plane and are skipped
+function buildRays(g) {
+  g.rays.children.forEach(o => { if (o.isLine) o.geometry.dispose(); });
+  g.rays.clear();
+  g.clipped = 0;
+  for (let k = 0; k < g.count; k++) {
+    const a = (k - (g.count - 1) / 2) * g.spacing;
+    if (Math.abs(a) >= 90) { g.clipped++; continue; }
+    const r = a * Math.PI / 180;
+    const tip = new THREE.Vector3(Math.cos(r), Math.sin(r), 0);
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), tip]),
+      g.lineMat);
+    line.renderOrder = 9;
+    const dot = new THREE.Mesh(dotGeo, g.dotMat);  // where it meets the sphere
+    dot.position.copy(tip);
+    dot.userData.angle = a;  // offset from the normal, for picking
+    dot.renderOrder = 10;
+    // invisible, larger hit target so the dot is easy to tap
+    const dotHit = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 8, 6),
+      new THREE.MeshBasicMaterial({ visible: false }));
+    dotHit.userData.angle = a;
+    dot.add(dotHit);
+    g.rays.add(line, dot);
+  }
+}
+
+// a ray's world direction: local (cos a, sin a, 0) rolled about the
+// normal (+x), then tilted about z by polar — same order as the groups
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+function rayDir(g, deg) {
+  const r = deg * Math.PI / 180;
+  return new THREE.Vector3(Math.cos(r), Math.sin(r), 0)
+    .applyAxisAngle(X_AXIS, g.roll * Math.PI / 180)
+    .applyAxisAngle(Z_AXIS, g.polar * Math.PI / 180);
+}
+
+// keys: /api/rotate fields carrying this component's angles
+const comps = {
+  detector: makeComponent({
+    label: 'Detector', color: 0x4172ff, inner: 0.965, outer: 1.035,
+    keys: { polar: 'polar', azimuth: 'azimuth' } }),
+  light: makeComponent({
+    label: 'Light source', color: 0xff8a00, inner: 1.2, outer: 1.27,
+    keys: { polar: 'light_polar', azimuth: 'light_azimuth' } }),
+  grating: makeGrating(0x2ec949),
+};
+buildRays(comps.grating);
+let sel = comps.detector;  // component the inputs, Send and Sweep act on
 
 const UP = new THREE.Vector3(0, 1, 0);
-function syncVisuals() {
-  const n = pt(polar, azimuth);          // unit sphere: position = outward normal
-  marker.position.copy(n);
-  ringMesh.rotation.y = azimuth * Math.PI / 180;
+const RAD = Math.PI / 180;
+function syncComp(c) {
+  if (c.kind === 'grating') {
+    c.group.rotation.z = c.polar * RAD;
+    c.rollGroup.rotation.x = c.roll * RAD;
+    c.body.scale.setScalar(c === sel ? 1.25 : 1);
+    // detector polar/azimuth needed to catch each ray, for the table
+    c.hits = c.rays.children.filter(o => o.isMesh).map(o => {
+      const d = rayDir(c, o.userData.angle);
+      return { a: o.userData.angle,
+               polar: Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) / RAD,
+               azimuth: normalize(Math.atan2(d.x, d.z) / RAD - 90) };
+    });
+    return;
+  }
+  const n = pt(c.polar, c.azimuth);      // unit sphere: position = outward normal
+  c.marker.position.copy(n).multiplyScalar(c.radius);
+  c.marker.scale.setScalar(c === sel ? 1.4 : 1);
+  c.ring.rotation.y = c.azimuth * Math.PI / 180;
   // orient the block: local Y along the surface normal, local X along the
   // azimuth (ring) tangent — it rides the sphere instead of facing the camera
   const azTan = new THREE.Vector3().crossVectors(UP, n);
   if (azTan.lengthSq() > 1e-8) {
     azTan.normalize();
     const z = new THREE.Vector3().crossVectors(azTan, n);
-    marker.quaternion.setFromRotationMatrix(
+    c.marker.quaternion.setFromRotationMatrix(
       new THREE.Matrix4().makeBasis(azTan, n, z));
   }
-  const np = normalGeo.attributes.position;
-  np.setXYZ(0, n.x * 1.06, n.y * 1.06, n.z * 1.06);
+  const np = c.normalGeo.attributes.position;
+  const tip = c.radius + 0.06;
+  np.setXYZ(0, n.x * tip, n.y * tip, n.z * tip);
   np.setXYZ(1, 0, 0, 0);  // inward, to the sphere center
   np.needsUpdate = true;
-  readout.textContent = `polar ${Math.round(polar)}°   azimuth ${Math.round(azimuth)}°`;
-  if (document.activeElement !== polarInput) polarInput.value = +polar.toFixed(1);
-  if (document.activeElement !== azInput) azInput.value = +azimuth.toFixed(1);
 }
 
-// --- pointer: raycast the sphere; hit -> drag marker, miss -> orbit camera ---
+function setInput(el, v) {
+  if (document.activeElement !== el) el.value = +v.toFixed(1);
+}
+
+function syncVisuals() {
+  Object.values(comps).forEach(syncComp);
+  selDot.style.background = '#' + sel.color.toString(16).padStart(6, '0');
+  const g = sel.kind === 'grating';
+  readoutText.textContent = `${sel.label}   polar ${Math.round(sel.polar)}°   ` +
+    (g ? `fan ${Math.round(sel.roll)}°` : `azimuth ${Math.round(sel.azimuth)}°`);
+  setInput(polarInput, sel.polar);
+  if (g) {
+    setInput(rollInput, sel.roll);
+    setInput(countInput, sel.count);
+    setInput(spacingInput, sel.spacing);
+    gratingNote.textContent = sel.clipped
+      ? `${sel.clipped} ray${sel.clipped > 1 ? 's' : ''} at ≥90° not drawn` : '';
+    const sgn = a => (a > 0 ? '+' : '') + +a.toFixed(1);
+    rayTable.tBodies[0].innerHTML = sel.hits.map(h =>
+      `<tr data-angle="${h.a}"><td>${sgn(h.a)}°</td>` +
+      `<td>${h.polar.toFixed(1)}°</td><td>${h.azimuth.toFixed(1)}°</td></tr>`
+    ).join('');
+  } else {
+    setInput(azInput, sel.azimuth);
+  }
+}
+
+// inputs/buttons only make sense while the selected component is shown;
+// the grating (visual only) has no azimuth, Sweep or Send
+function updateControls() {
+  document.querySelectorAll('.buttons input, .buttons button')
+    .forEach(el => el.disabled = !sel.shown);
+  const g = sel.kind === 'grating';
+  document.querySelectorAll('.ring-only').forEach(el => el.hidden = g);
+  document.querySelectorAll('.grating-only').forEach(el => el.hidden = !g);
+}
+
+function select(c) {
+  sel = c;
+  updateControls();
+  syncVisuals();
+}
+
+// sidebar checkboxes: hide a component's ring + marker; a hidden component
+// can't be selected, dragged or sent
+function setShown(c, on) {
+  c.shown = on;
+  c.group.visible = on;
+  if (!on && activeSweep && activeSweep.comp === c) setSweep(null);
+  const other = Object.values(comps).find(o => o.shown);
+  if ((!on && c === sel && other) || (on && !sel.shown)) sel = on ? c : other;
+  updateControls();
+  syncVisuals();
+}
+document.querySelectorAll('#sidebar input[data-comp]').forEach(cb =>
+  cb.addEventListener('change', () => setShown(comps[cb.dataset.comp], cb.checked)));
+
+// --- pointer: press a marker -> select + drag it; press the selected
+// component's sphere -> its marker jumps there; miss -> orbit camera ---
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
+const ORIGIN = new THREE.Vector3();
 
-function pick(e) {
+function setRay(e) {
   const r = canvas.getBoundingClientRect();
   ndc.set(((e.clientX - r.left) / r.width) * 2 - 1,
           -((e.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObject(occluder);
-  return hits.length ? hits[0].point : null;
+}
+
+// where the ray meets the sphere component c's marker rides on
+// (the light's is an invisible sphere the size of the outer ring)
+function pick(c) {
+  return raycaster.ray.intersectSphere(
+    new THREE.Sphere(ORIGIN, c.radius), new THREE.Vector3());
+}
+
+// shown ring component whose marker (or its hit target) is under the ray
+function pickMarker() {
+  const shown = Object.values(comps).filter(c => c.kind === 'ring' && c.shown);
+  // recursive: also tests each marker's invisible hit-proxy child
+  const hit = raycaster.intersectObjects(shown.map(c => c.marker), true)[0];
+  return hit && shown.find(c =>
+    c.marker === hit.object || c.marker === hit.object.parent);
+}
+
+// the grating object under the ray: its plane, or a ray's endpoint dot —
+// dots carry the ray's offset angle. Lines aren't pick targets (their
+// raycast threshold would catch nearly everything)
+function pickGrating() {
+  const g = comps.grating;
+  if (!g.shown) return null;
+  // recursive: also tests each dot's invisible hit-proxy child
+  const hit = raycaster.intersectObjects(
+    [g.plane, ...g.rays.children.filter(o => o.isMesh)], true)[0];
+  return hit ? hit.object : null;
 }
 
 // during a drag, a ray that misses the sphere picks the limb point
 // closest to it so the marker keeps following past the silhouette
-function pickOrLimb(e) {
-  const p = pick(e);
+function pickOrLimb(c) {
+  const p = pick(c);
   if (p) return p;
   const ray = raycaster.ray;
   const t = -ray.origin.dot(ray.direction);   // closest approach to center
-  const c = ray.origin.clone()
+  const q = ray.origin.clone()
     .addScaledVector(ray.direction, Math.max(t, 0));
-  return c.lengthSq() > 1e-12 ? c.setLength(1) : null;
+  return q.lengthSq() > 1e-12 ? q.setLength(1) : null;
 }
 
-function setFromPoint(p) {
+function setFromPoint(c, p) {
   if (!p || !Number.isFinite(p.x + p.y + p.z)) return;
   const v = p.clone().normalize();
   if (!Number.isFinite(v.x + v.y + v.z)) return;
   const newPolar = Math.asin(THREE.MathUtils.clamp(v.y, -1, 1)) * 180 / Math.PI;
   const newAzimuth = normalize(Math.atan2(v.x, v.z) * 180 / Math.PI - 90);
   if (!Number.isFinite(newPolar) || !Number.isFinite(newAzimuth)) return;
-  polar = newPolar;
-  azimuth = newAzimuth;
+  c.polar = newPolar;
+  c.azimuth = newAzimuth;
   syncVisuals();
 }
 
 // registered before OrbitControls so a hit can claim the pointer first
 canvas.addEventListener('pointerdown', e => {
-  const p = pick(e);
-  if (!p) return;
-  markerDrag = true;
+  setRay(e);
+  const onMarker = pickMarker();
+  if (!onMarker) {
+    const o = pickGrating();
+    if (o) {
+      // dot: park the detector where this ray hits (Send then moves it);
+      // plane/rulings: select the grating itself. Either way the pointer
+      // is left to OrbitControls so a drag still orbits
+      if (o.userData.angle !== undefined && comps.detector.shown) {
+        setFromPoint(comps.detector, rayDir(comps.grating, o.userData.angle));
+        select(comps.detector);
+      } else {
+        select(comps.grating);
+      }
+      return;
+    }
+  }
+  const c = onMarker ||
+    (sel.kind === 'ring' && sel.shown && pick(sel) ? sel : null);
+  if (!c) return;
+  select(c);
+  dragComp = c;
   controls.enabled = false;
   canvas.setPointerCapture(e.pointerId);
   e.stopImmediatePropagation();
   canvas.classList.add('dragging');
-  setFromPoint(p);
+  if (!onMarker) setFromPoint(c, pick(c));  // grabbing a marker doesn't jump it
 });
 window.addEventListener('pointermove', e => {
-  if (!markerDrag) return;
-  setFromPoint(pickOrLimb(e));
+  if (!dragComp) return;
+  setRay(e);
+  setFromPoint(dragComp, pickOrLimb(dragComp));
 });
 function endDrag() {
-  if (!markerDrag) return;
-  markerDrag = false;
+  if (!dragComp) return;
+  dragComp = null;
   controls.enabled = true;
   canvas.classList.remove('dragging');
 }
@@ -326,8 +632,12 @@ controls.enablePan = false;
 controls.minDistance = 1.6;
 controls.maxDistance = 6;
 
+const sidebar = document.getElementById('sidebar');
 function resize() {
-  const size = Math.min(window.innerWidth * 0.85, window.innerHeight * 0.55);
+  const sw = getComputedStyle(sidebar).display === 'none'
+    ? 0 : sidebar.offsetWidth;
+  const size = Math.min((window.innerWidth - sw) * 0.85,
+                        window.innerHeight * 0.55);
   renderer.setPixelRatio(window.devicePixelRatio || 1);
   renderer.setSize(size, size);
   camera.aspect = 1;
@@ -338,33 +648,56 @@ window.addEventListener('resize', resize);
 // --- buttons + send ---
 document.querySelectorAll('.buttons button[data-delta]').forEach(b =>
   b.addEventListener('click', () => {
-    const d = parseFloat(b.dataset.delta);
-    if (b.dataset.axis === 'polar') polar = normalize(polar + d);
-    else azimuth = normalize(azimuth + d);
+    const axis = b.dataset.axis;
+    sel[axis] = normalize(sel[axis] + parseFloat(b.dataset.delta));
     syncVisuals();
   }));
 
 polarInput.addEventListener('change', () => {
   const v = parseFloat(polarInput.value);
-  if (Number.isFinite(v)) { polar = normalize(v); syncVisuals(); }
+  if (Number.isFinite(v) && 'polar' in sel) { sel.polar = normalize(v); syncVisuals(); }
 });
 azInput.addEventListener('change', () => {
   const v = parseFloat(azInput.value);
-  if (Number.isFinite(v)) { azimuth = normalize(v); syncVisuals(); }
+  if (Number.isFinite(v) && sel.kind === 'ring') { sel.azimuth = normalize(v); syncVisuals(); }
+});
+rollInput.addEventListener('change', () => {
+  const v = parseFloat(rollInput.value);
+  if (Number.isFinite(v) && sel.kind === 'grating') { sel.roll = normalize(v); syncVisuals(); }
+});
+countInput.addEventListener('change', () => {
+  const v = Math.round(parseFloat(countInput.value));
+  if (v >= 1 && sel.kind === 'grating') { sel.count = Math.min(v, 181); buildRays(sel); }
+  syncVisuals();
+});
+spacingInput.addEventListener('change', () => {
+  const v = parseFloat(spacingInput.value);
+  if (v >= 0 && sel.kind === 'grating') { sel.spacing = v; buildRays(sel); }
+  syncVisuals();
+});
+// clicking a ray's row in the table does the same as tapping its dot
+rayTable.addEventListener('click', e => {
+  const tr = e.target.closest('tr[data-angle]');
+  if (!tr || !comps.detector.shown) return;
+  setFromPoint(comps.detector, rayDir(comps.grating, +tr.dataset.angle));
+  select(comps.detector);
 });
 document.getElementById('zero').addEventListener('click', () => {
-  polar = 0; azimuth = 0;
+  for (const k of ['polar', 'azimuth', 'roll']) if (k in sel) sel[k] = 0;
   syncVisuals();
 });
 
+// only the selected component moves
 document.getElementById('send').addEventListener('click', () => {
-  if (!sweeping()) send({ polar, azimuth });
+  if (!sweeping() && sel.shown && sel.kind === 'ring')
+    send({ [sel.keys.polar]: sel.polar, [sel.keys.azimuth]: sel.azimuth });
 });
 
 // --- sweeps: send one end angle, wait for its OK, send the other, repeat ---
-// only one axis sweeps at a time; starting another stops the current one
+// only one axis sweeps at a time; starting another stops the current one.
+// a sweep keeps driving the component that was selected when it started
 const SWEEP_ENDS = { polar: [80, -80], azimuth: [0, -175] };
-let activeSweep = null, sweepRun = 0, sending = false;
+let activeSweep = null, sweepRun = 0, sending = false;  // activeSweep: {comp, axis}
 const sweeping = () => activeSweep !== null;
 
 const sweepBtns = {};
@@ -372,36 +705,38 @@ document.querySelectorAll('.sweep').forEach(b => {
   sweepBtns[b.dataset.axis] = b;
   b.addEventListener('click', () => {
     const axis = b.dataset.axis;
-    setSweep(activeSweep === axis ? null : axis);
-    if (activeSweep === axis) sweepLoop(axis);
+    setSweep(activeSweep && activeSweep.axis === axis ? null : { comp: sel, axis });
+    if (activeSweep) sweepLoop(activeSweep);
   });
 });
 
-function setSweep(axis) {
-  activeSweep = axis;
+function setSweep(sweep) {
+  activeSweep = sweep;
   sweepRun++;  // any older loop sees a stale run id and exits
   for (const [a, btn] of Object.entries(sweepBtns))
-    btn.textContent = a === axis ? 'Stop' : 'Sweep';
+    btn.textContent = sweep && a === sweep.axis ? 'Stop' : 'Sweep';
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function sweepLoop(axis) {
+async function sweepLoop({ comp, axis }) {
   const ends = SWEEP_ENDS[axis], run = sweepRun;
   for (let i = 0; run === sweepRun; i = (i + 1) % ends.length) {
     while (sending) await sleep(50);  // let a previous sweep's move finish
     if (run !== sweepRun) break;
-    if (axis === 'polar') polar = ends[i]; else azimuth = ends[i];
+    comp[axis] = ends[i];
     syncVisuals();
-    if (!(await send({ [axis]: ends[i] })) && run === sweepRun)
+    if (!(await send({ [comp.keys[axis]]: ends[i] })) && run === sweepRun)
       setSweep(null);  // stop on error / timeout
   }
 }
 
 const fmtAngle = a => Number.isInteger(a) ? String(a) : String(+a.toFixed(6));
-const CMD = { polar: 'DET_POL_ABS', azimuth: 'DET_AZ_ABS' };
+const CMD = { polar: 'DET_POL_ABS', azimuth: 'DET_AZ_ABS',
+              light_polar: 'LIGHT_POL_ABS', light_azimuth: 'LIGHT_AZ_ABS' };
 
-// body: subset of {polar, azimuth}; resolves true once every ack came back OK
+// body: subset of {polar, azimuth, light_polar, light_azimuth};
+// resolves true once every ack came back OK
 async function send(body) {
   if (sending) return false;
   if (!Object.values(body).every(Number.isFinite)) {
@@ -443,7 +778,8 @@ async function readSteps() {
   try {
     const r = await fetch('/api/steps');
     const j = await r.json();
-    for (const [prefix, motor] of [['pol', 'DET_POL'], ['az', 'DET_AZ']]) {
+    for (const [prefix, motor] of [['pol', 'DET_POL'], ['az', 'DET_AZ'],
+                                   ['lpol', 'LIGHT_POL'], ['laz', 'LIGHT_AZ']]) {
       const m = j.motors && j.motors[motor];
       document.getElementById(prefix + '-steps').textContent =
         m ? m.steps : '–';
