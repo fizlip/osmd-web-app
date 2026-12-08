@@ -8,6 +8,8 @@ Serves a single-page UI plus a small JSON API:
     GET  /api/stream    -> MJPEG stream (multipart/x-mixed-replace) with
                            detected bright blobs and their (x, y) drawn on
     GET  /api/health    -> {"connected": bool, "camera": bool}
+    GET  /api/test-grating -> {"offsets": [...]} ray offsets from
+                              test/grating/test_grating.csv
     POST /api/rotate    {"polar": 30, "azimuth": -45}
                          -> writes "DET_POL_ABS:30\n" then "DET_AZ_ABS:-45\n"
                          and returns {"ok": bool, "response": "..."}
@@ -64,6 +66,8 @@ CAMERA_HTML = Path(__file__).with_name("camera.html")
 CONFIGURE_HTML = Path(__file__).with_name("configure.html")
 LIBS_DIR = Path(__file__).with_name("libs")
 IMAGES_DIR = Path(__file__).with_name("images")
+TEST_GRATING_CSV = (Path(__file__).with_name("test") / "grating"
+                    / "test_grating.csv")
 # steps (and encoder counts) per degree, per motor — counts are relative to
 # power-on. Editable live via POST /api/position-scale and the /configure page
 STEPS_PER_DEG = {"DET_POL": 80.0, "DET_AZ": 9.4}
@@ -669,6 +673,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_lib(self.path.removeprefix("/libs/"))
         elif self.path == "/api/stream":
             self._send_stream()
+        elif self.path == "/api/test-grating":
+            self._test_grating()
         elif self.path == "/api/health":
             self._send_json(200, {"connected": self.manager.connected,
                                   "camera": self.camera.available})
@@ -891,6 +897,24 @@ class Handler(BaseHTTPRequestHandler):
         if motors:
             self.camera.set_positions(motors)
         return ok, motors, "\n".join(lines)
+
+    def _test_grating(self):
+        """Ray offsets of the measured test grating (degrees from the
+        grating's normal), read from test/grating/test_grating.csv:
+        one signed number per row under an 'offset' header."""
+        try:
+            with TEST_GRATING_CSV.open() as f:
+                rows = [r for r in csv.reader(f) if r and r[0].strip()]
+        except OSError:
+            self._send_json(404, {"error": f"{TEST_GRATING_CSV.name} not found"})
+            return
+        try:
+            offsets = [float(r[0]) for r in rows[1:]]
+        except (ValueError, IndexError):
+            self._send_json(400, {"error": f"could not parse "
+                                          f"{TEST_GRATING_CSV.name}"})
+            return
+        self._send_json(200, {"offsets": offsets})
 
     def _steps(self):
         ok, motors, text = self._read_positions()

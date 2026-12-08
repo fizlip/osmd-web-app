@@ -151,6 +151,9 @@
   <span class="lbl">spacing</span>
   <input class="angle" id="spacingInput" type="number" min="0" step="any" value="10">
 </div>
+<div class="buttons grating-only" hidden>
+  <button id="testGrating">set test grating</button>
+</div>
 <div id="gratingNote" class="grating-only" hidden></div>
 <table id="rayTable" class="grating-only" hidden>
   <thead><tr><th>offset</th><th>polar</th><th>azimuth</th></tr></thead>
@@ -192,6 +195,7 @@ const azInput = document.getElementById('azInput');
 const rollInput = document.getElementById('rollInput');
 const countInput = document.getElementById('countInput');
 const spacingInput = document.getElementById('spacingInput');
+const testGratingBtn = document.getElementById('testGrating');
 const gratingNote = document.getElementById('gratingNote');
 const rayTable = document.getElementById('rayTable');
 
@@ -368,17 +372,20 @@ function makeGrating(color) {
   return { kind: 'grating', label: 'Grating', color, group, rollGroup, body,
            plane, rays, lineMat: new THREE.LineBasicMaterial(onTop),
            dotMat: new THREE.MeshBasicMaterial(onTop),
-           polar: 0, roll: 0, count: 5, spacing: 10, clipped: 0, shown: false };
+           polar: 0, roll: 0, count: 5, spacing: 10, clipped: 0, shown: false,
+           offsets: null };  // set: custom ray angles (test grating)
 }
 
-// ray k sits at (k - (count-1)/2) * spacing from the normal; rays at 90°
-// or more would run along or behind the plane and are skipped
+// uniform mode: ray k sits at (k - (count-1)/2) * spacing from the normal;
+// when g.offsets is set (test grating) the angles come from the csv instead.
+// rays at 90° or more would run along or behind the plane and are skipped
 function buildRays(g) {
   g.rays.children.forEach(o => { if (o.isLine) o.geometry.dispose(); });
   g.rays.clear();
   g.clipped = 0;
-  for (let k = 0; k < g.count; k++) {
-    const a = (k - (g.count - 1) / 2) * g.spacing;
+  const angles = g.offsets || Array.from(
+    { length: g.count }, (_, k) => (k - (g.count - 1) / 2) * g.spacing);
+  for (const a of angles) {
     if (Math.abs(a) >= 90) { g.clipped++; continue; }
     const r = a * Math.PI / 180;
     const tip = new THREE.Vector3(Math.cos(r), Math.sin(r), 0);
@@ -495,6 +502,11 @@ function updateControls() {
   const g = sel.kind === 'grating';
   document.querySelectorAll('.ring-only').forEach(el => el.hidden = g);
   document.querySelectorAll('.grating-only').forEach(el => el.hidden = !g);
+  if (g) {
+    const custom = !!sel.offsets;  // test grating: angles fixed by the csv
+    countInput.disabled = spacingInput.disabled = custom;
+    testGratingBtn.textContent = custom ? 'uniform spacing' : 'set test grating';
+  }
 }
 
 function select(c) {
@@ -673,6 +685,28 @@ countInput.addEventListener('change', () => {
 spacingInput.addEventListener('change', () => {
   const v = parseFloat(spacingInput.value);
   if (v >= 0 && sel.kind === 'grating') { sel.spacing = v; buildRays(sel); }
+  syncVisuals();
+});
+
+// load the measured grating's offsets from the csv; click again to go
+// back to uniform count/spacing
+testGratingBtn.addEventListener('click', async () => {
+  if (sel.kind !== 'grating') return;
+  if (sel.offsets) {
+    sel.offsets = null;
+  } else {
+    try {
+      const j = await fetch('/api/test-grating').then(r => r.json());
+      if (!j.offsets || !j.offsets.length) throw 0;
+      sel.offsets = j.offsets;
+    } catch {
+      statusEl.textContent = 'test grating unavailable';
+      statusEl.className = 'err';
+      return;
+    }
+  }
+  buildRays(sel);
+  updateControls();
   syncVisuals();
 });
 // clicking a ray's row in the table does the same as tapping its dot

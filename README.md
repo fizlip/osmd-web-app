@@ -32,7 +32,11 @@ a browser and relays it to an Arduino over USB serial.
   sidebar checkbox. While the grating is selected, a table lists each
   drawn ray's offset and the detector polar/azimuth needed to catch it;
   tapping a ray's endpoint dot (or clicking its table row) parks the
-  detector marker on that hit point — Send then moves it, as usual
+  detector marker on that hit point — Send then moves it, as usual.
+  "set test grating" loads measured offsets from
+  `test/grating/test_grating.csv` (one signed angle per row under an
+  `offset` header, served as `GET /api/test-grating`); the rays/spacing
+  inputs lock while it's active and the button toggles back to uniform
 - Telemetry: `GET /api/steps` sends `STEPS DET_POL`, `STEPS DET_AZ`,
   `STEPS LIGHT_POL` and `STEPS LIGHT_AZ` and
   parses each reply's `<steps>,<enc_count>` tuple; the controls page
