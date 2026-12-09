@@ -61,6 +61,9 @@ RESPONSE_TIMEOUT = 30.0   # seconds to wait for the terminating "OK"
 RESET_DELAY = 2.0         # opening the port resets the ATmega via DTR
 CAM_SIZE = (640, 480)
 CAM_FPS = 10.0
+CAM_FAILURE_LIMIT = 5       # consecutive capture errors -> camera lost
+CAM_RECONNECT_ATTEMPTS = 3  # reopen tries after a loss
+CAM_RECONNECT_DELAY = 5.0   # seconds between attempts
 INDEX_HTML = Path(__file__).with_name("index.html")
 CAMERA_HTML = Path(__file__).with_name("camera.html")
 CONFIGURE_HTML = Path(__file__).with_name("configure.html")
@@ -213,6 +216,8 @@ class CameraManager:
         self._seq = 0
         self._cond = threading.Condition()
         self._thread = None
+        self._open_lock = threading.Lock()
+        self._failures = 0            # consecutive capture errors
         self._ctrl = {"exposure_us": None, "gain": None, "ae": True,
                       "awb": True}
         self._bayer = None            # latest raw frame (sensor levels)
@@ -255,39 +260,87 @@ class CameraManager:
         if Picamera2 is None:
             raise RuntimeError("picamera2 is not installed")
         if self._picam is None:
-            self._picam = Picamera2()
-            mode = self._full_fov_mode()
-            # RGB888 arrays come out in B, G, R order, as OpenCV expects;
-            # the unpacked raw format gives one 16-bit word per sensor sample
-            self._picam.configure(self._picam.create_video_configuration(
-                main={"size": self.size, "format": "RGB888"},
-                raw={"size": mode["size"], "format": mode["unpacked"]}))
-            self._crop_limits = mode["crop_limits"]
-            cfg = self._picam.camera_configuration()
-            self._raw_width = cfg["raw"]["size"][0]
-            # Pi 4 right-aligns e.g. 10-bit samples (0-1023); Pi 5 left-shifts
-            # them to fill 16 bits ("SRGGB16"). Shift back to sensor levels.
-            # (older picamera2 lacks cfg["sensor"]; the mode knows it too)
-            container = int(re.search(r"\d+$", cfg["raw"]["format"]).group())
-            self._raw_shift = container - mode["bit_depth"]
-            self._bit_depth = mode["bit_depth"]
-            self._bayer_pattern = blob_detector.bayer_pattern(
-                cfg["raw"]["format"])
-            self._picam.start()
-            self.set_camera_settings({})  # apply any controls set pre-start
-            if "AfMode" in self._picam.camera_controls:
-                from libcamera import controls
-                self._picam.set_controls({
-                    "AfMode": controls.AfModeEnum.Continuous,
-                    "AfRange": controls.AfRangeEnum.Full})
+            self._open()
         self._ensure_thread(self._capture_loop)
 
-    def _full_fov_mode(self):
+    def _open(self):
+        """Create, configure and start a new Picamera2."""
+        with self._open_lock:
+            if self._picam is not None:
+                return
+            picam = Picamera2()
+            try:
+                mode = self._full_fov_mode(picam)
+                # RGB888 arrays come out in B, G, R order, as OpenCV expects;
+                # the unpacked raw format gives one 16-bit word per sensor
+                # sample
+                picam.configure(picam.create_video_configuration(
+                    main={"size": self.size, "format": "RGB888"},
+                    raw={"size": mode["size"], "format": mode["unpacked"]}))
+                self._crop_limits = mode["crop_limits"]
+                cfg = picam.camera_configuration()
+                self._raw_width = cfg["raw"]["size"][0]
+                # Pi 4 right-aligns e.g. 10-bit samples (0-1023); Pi 5
+                # left-shifts them to fill 16 bits ("SRGGB16"). Shift back to
+                # sensor levels.
+                # (older picamera2 lacks cfg["sensor"]; the mode knows it too)
+                container = int(
+                    re.search(r"\d+$", cfg["raw"]["format"]).group())
+                self._raw_shift = container - mode["bit_depth"]
+                self._bit_depth = mode["bit_depth"]
+                self._bayer_pattern = blob_detector.bayer_pattern(
+                    cfg["raw"]["format"])
+                picam.start()
+            except Exception:
+                try:
+                    picam.close()
+                except Exception:
+                    pass
+                raise
+            self._picam = picam
+            self._failures = 0
+            self.set_camera_settings({})  # apply controls set pre-start
+            if "AfMode" in picam.camera_controls:
+                from libcamera import controls
+                picam.set_controls({
+                    "AfMode": controls.AfModeEnum.Continuous,
+                    "AfRange": controls.AfRangeEnum.Full})
+
+    def _close(self):
+        """Release the current Picamera2 (if any) after a failure. The lock
+        is held through stop/close so a racing _open() cannot create a new
+        camera while the old one is still being released."""
+        with self._open_lock:
+            picam, self._picam = self._picam, None
+            if picam is not None:
+                for release in (picam.stop, picam.close):
+                    try:
+                        release()
+                    except Exception:
+                        pass
+
+    def _reconnect(self):
+        """Drop the failed camera and try to reopen it. -> True if back up."""
+        self._close()
+        for attempt in range(1, CAM_RECONNECT_ATTEMPTS + 1):
+            print(f"camera: reconnecting ({attempt}/"
+                  f"{CAM_RECONNECT_ATTEMPTS})")
+            try:
+                self._open()
+                print("camera: reconnected")
+                return True
+            except Exception as exc:
+                print(f"camera: reconnect failed: {exc}")
+                time.sleep(CAM_RECONNECT_DELAY)
+        print("camera: giving up; will retry on the next stream request")
+        return False
+
+    def _full_fov_mode(self, picam):
         """Smallest sensor mode that reads the whole sensor (no crop), so the
         ISP downscales to self.size instead of using a cropped, zoomed mode."""
         def area(m):
             return m["crop_limits"][2] * m["crop_limits"][3]
-        modes = self._picam.sensor_modes
+        modes = picam.sensor_modes
         widest = max(area(m) for m in modes)
         return min((m for m in modes if area(m) == widest),
                    key=lambda m: m["size"][0] * m["size"][1])
@@ -309,8 +362,13 @@ class CameraManager:
                 else:
                     jpeg, blobs = self._capture_and_detect()
             except Exception:
+                self._failures += 1
+                if (self._failures >= CAM_FAILURE_LIMIT
+                        and not self._reconnect()):
+                    return  # a later stream request calls start() again
                 time.sleep(1)
                 continue
+            self._failures = 0
             self._publish(jpeg, "image/jpeg", blobs=blobs)
             time.sleep(self.interval)
 
@@ -634,7 +692,14 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 data, mime, _, seq = self.camera.wait_frame(seq)
                 if data is None:
-                    break  # camera stopped producing frames
+                    # no frames for a while: the camera may have died and the
+                    # capture loop may have given up - kick start() and keep
+                    # the stream open so it resumes on its own
+                    try:
+                        self.camera.start()
+                    except Exception:
+                        pass
+                    continue
                 self.wfile.write(
                     b"--frame\r\nContent-Type: " + mime.encode()
                     + b"\r\nContent-Length: " + str(len(data)).encode()
@@ -745,6 +810,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _capture(self):
+        try:
+            self.camera.start()  # revive a camera the capture loop gave up on
+        except Exception:
+            pass
         last_cmd = "; ".join(self.manager._last_commands)
         self._read_positions()  # fresh counts for the overlay + log row
         # take a frame rendered after the position update, so its baked-in

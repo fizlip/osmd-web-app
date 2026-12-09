@@ -152,8 +152,11 @@
 
 <script>
   const cam = document.getElementById('cam');
-  cam.addEventListener('error', () =>
-    document.getElementById('status').textContent = 'camera stream unavailable');
+  cam.addEventListener('error', () => {
+    document.getElementById('status').textContent =
+      'camera stream unavailable - retrying...';
+    setTimeout(() => { cam.src = '/api/stream'; }, 3000);
+  });
 
   // keep the button row the same width as the camera image
   new ResizeObserver(() => {

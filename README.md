@@ -57,7 +57,10 @@ a browser and relays it to an Arduino over USB serial.
   DTR, which resets the Arduino — re-opening per click would reset it every time)
 - Camera: `GET /camera` serves a page showing the Pi Camera via an MJPEG
   stream at `GET /api/stream` (uses `picamera2`; in `--simulate` mode it emits
-  a generated test pattern)
+  a generated test pattern). If captures keep failing (e.g. the camera is
+  unplugged), the server closes it and retries opening it a few times; open
+  streams resume on their own once it is back, and `/api/health` reports
+  `"camera": false` while it is down
 - Blob detection: `blob_detector.py` (OpenCV) finds saturated spots
   (e.g. a laser spot's white core; coloured speckle is ignored) and draws
   each one's outline, centroid and `(x, y)` pixel coordinates onto the
