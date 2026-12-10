@@ -75,6 +75,16 @@ TEST_GRATING_CSV = (Path(__file__).with_name("test") / "grating"
 # power-on. Editable live via POST /api/position-scale and the /configure page
 STEPS_PER_DEG = {"DET_POL": 80.0, "DET_AZ": 9.4}
 
+# Unidirectional-approach backlash compensation (docs/backlash-compensation.md).
+# approach_dir: direction every final approach segment travels (+1 approaches
+# the target from below). overshoot_deg: how far past the target on the
+# non-approach side to go first — must exceed the worst-case slack.
+BACKLASH = {
+    "enabled": True,
+    "approach_dir": {"DET_POL": 1, "DET_AZ": 1},
+    "overshoot_deg": {"DET_POL": 5.0, "DET_AZ": 5.0},
+}
+
 
 def format_angle(angle: float) -> str:
     if angle == int(angle):
@@ -98,6 +108,12 @@ class SerialManager:
         self._ser = None
         self._lock = threading.Lock()
         self._last_commands = []  # most recent commands written (for logging)
+        # last commanded ABS target + direction of the last completed move
+        # segment per axis (None = unknown, e.g. after boot or a failed
+        # move) — the backlash compensation's engagement state
+        self._motion = {m: {"target": None, "last_dir": None}
+                        for m in ("DET_POL", "DET_AZ",
+                                  "LIGHT_POL", "LIGHT_AZ")}
 
     @property
     def connected(self) -> bool:
@@ -751,6 +767,13 @@ class Handler(BaseHTTPRequestHandler):
             self._steps()
         elif self.path == "/api/position-scale":
             self._send_json(200, dict(STEPS_PER_DEG))
+        elif self.path == "/api/backlash":
+            self._send_json(200, {
+                "enabled": BACKLASH["enabled"],
+                "approach_dir": dict(BACKLASH["approach_dir"]),
+                "overshoot_deg": dict(BACKLASH["overshoot_deg"]),
+                "state": {m: dict(s)
+                          for m, s in self.manager._motion.items()}})
         elif self.path == "/api/blob-settings":
             if blob_detector is None:
                 self._send_json(503, {"error": "blob detection unavailable"})
@@ -845,6 +868,8 @@ class Handler(BaseHTTPRequestHandler):
             self._blob_settings(data)
         elif self.path == "/api/position-scale":
             self._position_scale(data)
+        elif self.path == "/api/backlash":
+            self._backlash(data)
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -870,20 +895,62 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "angles must be finite numbers"})
             return
 
-        commands = [f"{head}:{format_angle(a)}" for head, a in (
+        # (head, target, motor, dir_needed, overshoot_target|None) per axis
+        plan = []
+        for head, a in (
             ("DET_POL_ABS", polar), ("DET_AZ_ABS", azimuth),
             ("LIGHT_POL_ABS", light_polar), ("LIGHT_AZ_ABS", light_azimuth),
-        ) if a is not None]
-        if not commands:
+        ):
+            if a is None:
+                continue
+            motor = head.removesuffix("_ABS")
+            st = self.manager._motion[motor]
+            if st["target"] is None or a == st["target"]:
+                dir_needed = 0
+            else:
+                dir_needed = 1 if a > st["target"] else -1
+            overshoot = None
+            if BACKLASH["enabled"] and motor in BACKLASH["overshoot_deg"]:
+                ad = BACKLASH["approach_dir"][motor]
+                # Reversal or unknown engagement (first move, bump, prior
+                # failure): pass the target on the non-approach side, then
+                # approach from approach_dir so slack is always seated the
+                # same way (docs/backlash-compensation.md).
+                if st["last_dir"] != ad or dir_needed == -ad:
+                    overshoot = a - ad * BACKLASH["overshoot_deg"][motor]
+            plan.append((head, a, motor, dir_needed, overshoot))
+        if not plan:
             self._send_json(400, {"error": "expected 'polar', 'azimuth', "
                                           "'light_polar' and/or "
                                           "'light_azimuth'"})
             return
 
-        ok, response = self.manager.send(commands)
+        pre = [f"{h}:{format_angle(o)}" for h, _, _, _, o in plan
+               if o is not None]
+        final = [f"{h}:{format_angle(a)}" for h, a, _, _, _ in plan]
+        # two sequential batches: overshoot must complete before the final
+        # approach (same-motor acks would also collide in a single batch)
+        ok, lines = True, []
+        for commands in (pre, final):
+            if not commands:
+                continue
+            ok, text = self.manager.send(commands)
+            lines.append(text)
+            if not ok:
+                break
         if ok:
+            for _, a, motor, dir_needed, overshoot in plan:
+                st = self.manager._motion[motor]
+                st["target"] = a
+                if overshoot is not None:
+                    st["last_dir"] = BACKLASH["approach_dir"][motor]
+                elif dir_needed:
+                    st["last_dir"] = dir_needed
             self._read_positions()  # keep the position overlay current
-        self._send_json(200, {"ok": ok, "response": response})
+        else:
+            for st in self.manager._motion.values():  # state now unknown
+                st["target"] = st["last_dir"] = None
+        self._send_json(200, {"ok": ok, "response": "\n".join(lines)})
 
     def _configure(self, data):
         """Motor limits: {"maxv": {"DET_POL": 600}, "maxa": {"DET_AZ": 30}}.
@@ -1008,6 +1075,42 @@ class Handler(BaseHTTPRequestHandler):
             return
         STEPS_PER_DEG.update(updates)
         self._send_json(200, {"ok": True, **STEPS_PER_DEG})
+
+    def _backlash(self, data):
+        """{"enabled": bool, "overshoot_deg": {motor: deg},
+        "approach_dir": {motor: +-1}, "reprime": true} — unidirectional-
+        approach backlash compensation; 'reprime' clears the tracked
+        engagement state so the next move on each axis re-seats the slack."""
+        try:
+            if "enabled" in data:
+                if not isinstance(data["enabled"], bool):
+                    raise ValueError("enabled")
+                BACKLASH["enabled"] = data["enabled"]
+            for key, check in (
+                ("overshoot_deg", lambda v: 0 <= float(v) <= 90),
+                ("approach_dir", lambda v: float(v) in (-1.0, 1.0)),
+            ):
+                for motor, v in (data.get(key) or {}).items():
+                    if motor not in BACKLASH[key] or isinstance(v, bool) \
+                            or not check(v):
+                        raise ValueError(motor)
+                    if key == "overshoot_deg":
+                        BACKLASH[key][motor] = float(v)
+                    else:
+                        BACKLASH[key][motor] = int(float(v))
+        except (ValueError, TypeError, AttributeError):
+            self._send_json(400, {"error": "expected 'enabled' bool, "
+                                          "'overshoot_deg' 0-90 and/or "
+                                          "'approach_dir' +-1 for DET_POL "
+                                          "and/or DET_AZ"})
+            return
+        if data.get("reprime") is True:
+            for st in self.manager._motion.values():
+                st["target"] = st["last_dir"] = None
+        self._send_json(200, {"ok": True, "enabled": BACKLASH["enabled"],
+                              "approach_dir": dict(BACKLASH["approach_dir"]),
+                              "overshoot_deg":
+                                  dict(BACKLASH["overshoot_deg"])})
 
 
 def main():

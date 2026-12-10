@@ -23,12 +23,22 @@
     border: none; border-radius: 20px; box-shadow: 0 0 0 1px #ddd;
     text-align: right;
   }
+  input[type=checkbox] { width: auto; box-shadow: none; }
+  select {
+    font: inherit; font-size: .9rem; padding: .35rem .4rem;
+    border: none; border-radius: 10px; box-shadow: 0 0 0 1px #ddd;
+    background: #fff;
+  }
+  #reprime { font: inherit; font-size: .85rem; padding: .35rem .9rem;
+             border: none; border-radius: 20px;
+             box-shadow: 0 0 0 1px #ddd; background: #fff; cursor: pointer; }
+  #reprime:active { background: #eee; }
   #send { background: #4172ff; color: #fff; padding: .6rem 1.8rem; font-size: 1.1rem;
           border: none; border-radius: 20px; cursor: pointer; }
   #send:active { background: #2c53cc; }
   #status { min-height: 1.2em; font-size: .85rem; color: #888; white-space: pre-wrap; }
   #status.err { color: #c00; }
-  .note { font-size: .8rem; color: #888; max-width: 18rem; text-align: center; }
+  .note { font-size: .8rem; color: #888; max-width: 22rem; text-align: center; }
   nav {
     position: fixed; top: 0; left: 0;
     display: flex; gap: 1rem; padding: .7rem 1rem;
@@ -112,6 +122,31 @@
 <div class="note">used to convert STEPS counts into logged angles
 (counts are relative to power-on)</div>
 
+<table>
+  <tr><th></th><th>backlash overshoot (deg)</th><th>approach dir</th></tr>
+  <tr><td class="motor">DET_POL</td>
+      <td><input id="pol-over" type="number" step="any" min="0" max="90"></td>
+      <td><select id="pol-dir">
+        <option value="1">+1 (from below)</option>
+        <option value="-1">-1 (from above)</option>
+      </select></td></tr>
+  <tr><td class="motor">DET_AZ</td>
+      <td><input id="az-over" type="number" step="any" min="0" max="90"></td>
+      <td><select id="az-dir">
+        <option value="1">+1 (from below)</option>
+        <option value="-1">-1 (from above)</option>
+      </select></td></tr>
+</table>
+<div class="note">
+  <label><input id="bl-enabled" type="checkbox"> unidirectional-approach
+  backlash compensation</label><br>
+  reversing moves (and the first move after boot) overshoot the target,
+  then approach from 'approach dir' — see docs/backlash-compensation.md
+  <br>
+  <button id="reprime" style="margin-top:.5rem">re-prime engagement</button>
+  (use after the arm is bumped or moved by hand)
+</div>
+
 <script>
 const statusEl = document.getElementById('status');
 
@@ -175,6 +210,42 @@ for (const [motor, el] of Object.entries(scaleEls))
       body: JSON.stringify({ [motor]: v }),
     }).catch(() => {});
   });
+
+// --- backlash compensation; each field saves on change ---
+const blPost = body => fetch('/api/backlash', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+}).catch(() => {});
+
+const overEls = { DET_POL: document.getElementById('pol-over'),
+                  DET_AZ: document.getElementById('az-over') };
+const dirEls  = { DET_POL: document.getElementById('pol-dir'),
+                  DET_AZ: document.getElementById('az-dir') };
+const blEnabledEl = document.getElementById('bl-enabled');
+fetch('/api/backlash').then(r => r.json()).then(b => {
+  blEnabledEl.checked = !!b.enabled;
+  for (const [m, el] of Object.entries(overEls))
+    if (b.overshoot_deg && b.overshoot_deg[m] != null)
+      el.value = b.overshoot_deg[m];
+  for (const [m, el] of Object.entries(dirEls))
+    if (b.approach_dir && b.approach_dir[m] != null)
+      el.value = String(b.approach_dir[m]);
+}).catch(() => {});
+
+blEnabledEl.addEventListener('change', () =>
+  blPost({ enabled: blEnabledEl.checked }));
+for (const [motor, el] of Object.entries(overEls))
+  el.addEventListener('change', () => {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v) || v < 0 || v > 90) return;
+    blPost({ overshoot_deg: { [motor]: v } });
+  });
+for (const [motor, el] of Object.entries(dirEls))
+  el.addEventListener('change', () =>
+    blPost({ approach_dir: { [motor]: parseInt(el.value, 10) } }));
+document.getElementById('reprime').addEventListener('click', () =>
+  blPost({ reprime: true }));
 </script>
 </body>
 </html>

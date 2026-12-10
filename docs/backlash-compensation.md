@@ -40,9 +40,10 @@ Algorithm (per axis, transparent to the caller):
 ```
 moveTo(target):
     dir_needed = sign(target - current)      # direction the move would go
-    if dir_needed != approach_dir:
-        send(ABS: target + approach_dir * overshoot)
-        wait for OK                          # move past the target
+    if dir_needed == -approach_dir or engagement unknown:
+        send(ABS: target - approach_dir * overshoot)
+        wait for OK                          # pass the target on the
+                                             # non-approach side
     send(ABS: target)                        # final approach, always the
                                              # same direction
 wait for OK
@@ -51,9 +52,14 @@ wait for OK
 - `approach_dir` is a fixed convention per axis (e.g. azimuth always
   approaches from below, polar always from above).
 - `overshoot` must exceed the worst-case backlash; ~5 deg is a safe
-  starting estimate given the observed ~3 deg.
+  starting estimate given the observed ~3 deg. The axis needs travel
+  room on the non-approach side of every target.
 - Reversing moves become two commands instead of one; forward moves are
   unaffected.
+- The first move after boot (or after the arm is disturbed) is treated
+  as unknown engagement — the software cannot know which side of the
+  slack the teeth are seated on, so it primes with the same
+  overshoot-then-approach sequence.
 
 **Pros:** simple, robust, repeatable by construction; implemented purely
 in `server.py` — no firmware changes.
@@ -137,13 +143,18 @@ parts, the AS5600 does the same job strictly better.
 
 ## Recommended implementation for this rig
 
-**Strategy 1 as the positioning policy, verified from the output side:**
+**Strategy 1 as the positioning policy, verified from the output side —
+implemented in `server.py`:**
 
-1. In `server.py`'s rotate handler, wrap each axis's move with the
-   unidirectional-approach logic above. Reversing moves become
-   overshoot-then-approach; the UI and API stay unchanged.
-2. Make `overshoot` a per-axis constant, editable on `/configure`
-   alongside the steps-per-degree fields. Start with ~5 deg; refine it
+1. `_rotate` wraps each detector axis's move with the unidirectional-
+   approach logic above. Reversing moves and the first move after boot
+   (unknown engagement) become overshoot-then-approach, sent as two
+   sequential command batches; the UI and API stay unchanged. Light
+   axes are not compensated.
+2. `overshoot_deg` and `approach_dir` are per-axis, editable on
+   `/configure` via `GET`/`POST /api/backlash` (which also exposes the
+   tracked engagement `state`, and `{"reprime": true}` to force
+   re-priming after the arm is disturbed). Start with ~5 deg; refine it
    against the measured slack + margin (measurement below).
 3. Keep reading `STEPS` after every move (already implemented) — but
    note its role changed: the delta now only catches *lost rotor steps*,
