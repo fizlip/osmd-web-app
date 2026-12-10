@@ -40,7 +40,9 @@ Algorithm (per axis, transparent to the caller):
 ```
 moveTo(target):
     dir_needed = sign(target - current)      # direction the move would go
-    if dir_needed == -approach_dir or engagement unknown:
+    if dir_needed != last_commanded_dir      # any reversal of direction
+       or dir_needed == -approach_dir
+       or engagement unknown:                # first move / bump / failure
         send(ABS: target - approach_dir * overshoot)
         wait for OK                          # pass the target on the
                                              # non-approach side
@@ -54,8 +56,8 @@ wait for OK
 - `overshoot` must exceed the worst-case backlash; ~5 deg is a safe
   starting estimate given the observed ~3 deg. The axis needs travel
   room on the non-approach side of every target.
-- Reversing moves become two commands instead of one; forward moves are
-  unaffected.
+- Reversing moves become two commands instead of one; moves continuing
+  in the previous direction are unaffected.
 - The first move after boot (or after the arm is disturbed) is treated
   as unknown engagement — the software cannot know which side of the
   slack the teeth are seated on, so it primes with the same

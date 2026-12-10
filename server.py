@@ -108,10 +108,13 @@ class SerialManager:
         self._ser = None
         self._lock = threading.Lock()
         self._last_commands = []  # most recent commands written (for logging)
-        # last commanded ABS target + direction of the last completed move
-        # segment per axis (None = unknown, e.g. after boot or a failed
-        # move) — the backlash compensation's engagement state
-        self._motion = {m: {"target": None, "last_dir": None}
+        # per-axis motion state for backlash compensation:
+        #   target       = last commanded ABS angle (None = unknown)
+        #   last_dir     = direction the arm last physically traveled —
+        #                  which side of the slack is seated (None = unknown)
+        #   last_cmd_dir = direction of the last commanded move
+        self._motion = {m: {"target": None, "last_dir": None,
+                            "last_cmd_dir": None}
                         for m in ("DET_POL", "DET_AZ",
                                   "LIGHT_POL", "LIGHT_AZ")}
 
@@ -912,11 +915,15 @@ class Handler(BaseHTTPRequestHandler):
             overshoot = None
             if BACKLASH["enabled"] and motor in BACKLASH["overshoot_deg"]:
                 ad = BACKLASH["approach_dir"][motor]
-                # Reversal or unknown engagement (first move, bump, prior
-                # failure): pass the target on the non-approach side, then
-                # approach from approach_dir so slack is always seated the
-                # same way (docs/backlash-compensation.md).
-                if st["last_dir"] != ad or dir_needed == -ad:
+                # Overshoot-then-approach whenever the engagement state is
+                # unknown (first move, bump, prior failure), the move goes
+                # against approach_dir, OR it reverses the last commanded
+                # direction — the final approach segment then always seats
+                # the slack the same way (docs/backlash-compensation.md).
+                if (st["last_dir"] != ad
+                        or dir_needed == -ad
+                        or (dir_needed
+                            and dir_needed != st["last_cmd_dir"])):
                     overshoot = a - ad * BACKLASH["overshoot_deg"][motor]
             plan.append((head, a, motor, dir_needed, overshoot))
         if not plan:
@@ -942,6 +949,8 @@ class Handler(BaseHTTPRequestHandler):
             for _, a, motor, dir_needed, overshoot in plan:
                 st = self.manager._motion[motor]
                 st["target"] = a
+                if dir_needed:
+                    st["last_cmd_dir"] = dir_needed
                 if overshoot is not None:
                     st["last_dir"] = BACKLASH["approach_dir"][motor]
                 elif dir_needed:
@@ -949,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
             self._read_positions()  # keep the position overlay current
         else:
             for st in self.manager._motion.values():  # state now unknown
-                st["target"] = st["last_dir"] = None
+                st["target"] = st["last_dir"] = st["last_cmd_dir"] = None
         self._send_json(200, {"ok": ok, "response": "\n".join(lines)})
 
     def _configure(self, data):

@@ -17,14 +17,14 @@ a browser and relays it to an Arduino over USB serial.
   drive the BRDF light source the same way (`LIGHT_POL_ABS`,
   `LIGHT_AZ_ABS`, acked by `LIGHT_POL OK` / `LIGHT_AZ OK`)
 - Backlash: detector moves use unidirectional-approach compensation
-  (docs/backlash-compensation.md) — a move that reverses direction (or
-  the first move after boot, when engagement is unknown) first goes
-  `overshoot_deg` past the target on the non-approach side, then
-  approaches from `approach_dir` so belt slack is always seated the same
-  way. Per-axis settings live on `/configure` via `GET`/`POST
-  `/api/backlash` (`{"enabled", "overshoot_deg", "approach_dir"}`; the
-  GET also reports the tracked engagement `state`, and
-  `{"reprime": true}` re-primes after the arm is disturbed)
+  (docs/backlash-compensation.md) — a move that reverses the previous
+  commanded direction (or the first move after boot, when engagement is
+  unknown) first goes `overshoot_deg` past the target on the
+  non-approach side, then approaches from `approach_dir` so belt slack
+  is always seated the same way. Per-axis settings live on `/configure`
+  via `GET`/`POST `/api/backlash` (`{"enabled", "overshoot_deg",
+  "approach_dir"}`; the GET also reports the tracked engagement `state`,
+  and `{"reprime": true}` re-primes after the arm is disturbed)
 - Components: the scene shows the detector (blue marker, inner ring) and
   the light source (orange marker, outer ring). Press a marker to select
   and drag it; the inputs, Sweep, Zero and Send act only on the selected
