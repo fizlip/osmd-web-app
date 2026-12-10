@@ -2,14 +2,24 @@
 
 ## Problem
 
-Commanding the detector `0 -> -90 -> 0` on the azimuth axis leaves it at
-about **-3 degrees** instead of 0. The encoder (the measured position)
-disagrees with the commanded step count after a direction reversal — the
-textbook signature of **backlash** (gear/belt slack): when direction
-reverses, the motor must take up the mechanical play before the output
-shaft actually moves, so the output lags the command by the slack amount.
+Commanding the detector `0 -> -90 -> 0` on the azimuth axis leaves the
+output at about **-3 degrees** instead of 0 (observed physically on the
+arm). This is **backlash** (belt slack between motor and output shaft):
+when direction reverses, the motor must take up the mechanical play
+before the output shaft actually moves, so the output lags the command
+by the slack amount.
 
-At 9.4 steps/degree, 3 degrees ≈ 28 counts of slack on `DET_AZ`.
+Key detail: **the encoder is on the motor shaft, upstream of the belt.**
+After the round trip the encoder matches the commanded steps (delta
+<= 5 counts) — the rotor genuinely returned home; only the output lagged.
+That combination (healthy rotor-side delta + visible output error) is
+what identifies the error as downstream backlash rather than lost steps.
+It also means `STEPS`-reported positions always describe the *rotor*,
+never the true output angle — steps - encoder delta only detects lost
+steps, and encoder-based closed-loop correction cannot fix backlash.
+
+At 9.4 steps/degree, 3 degrees of output slack ≈ 28 motor counts the
+rotor can travel while the output stays still on `DET_AZ`.
 
 Backlash is per-axis and load-dependent — `DET_POL` may have a different
 magnitude, and the slack typically varies across the travel range (often
@@ -78,6 +88,10 @@ magnitude or it staying constant; self-verifying.
 can oscillate if corrections reverse direction (each reversal re-
 introduces backlash); limited by step resolution (~0.11 deg at
 9.4 steps/deg on azimuth).
+**And a hard limit for this rig:** the encoder sits on the motor shaft,
+upstream of the belt — it cannot see output-side backlash at all, so an
+encoder-driven nudge loop would "correct" errors that aren't there.
+This strategy only works after an output-side encoder is fitted.
 
 ### 4. Mechanical preload
 
@@ -89,36 +103,44 @@ direct-drive stage.
 
 ## Recommended implementation for this rig
 
-**Strategy 1 as the positioning policy, with strategy 3 as verification:**
+**Strategy 1 as the positioning policy, verified from the output side:**
 
 1. In `server.py`'s rotate handler, wrap each axis's move with the
    unidirectional-approach logic above. Reversing moves become
    overshoot-then-approach; the UI and API stay unchanged.
-2. Keep reading `STEPS` after every move (already implemented) — the
-   encoder delta verifies the final position and lands in `log.csv`,
-   which gives a measurable before/after record of the compensation.
-3. Make `overshoot` a per-axis constant, editable on `/configure`
-   alongside the steps-per-degree fields. Start with ~5 deg and reduce
-   if the encoder shows it consistently overshooting; the constant can
-   later be replaced by a measured backlash value + margin.
-4. Optional upgrade: if the post-approach encoder residual stays
-   nonzero, add the strategy-3 nudge. Corrections after a
-   unidirectional approach are always in the same direction, so the
-   oscillation failure mode does not apply.
+2. Make `overshoot` a per-axis constant, editable on `/configure`
+   alongside the steps-per-degree fields. Start with ~5 deg; refine it
+   against the measured slack + margin (measurement below).
+3. Keep reading `STEPS` after every move (already implemented) — but
+   note its role changed: the delta now only catches *lost rotor steps*,
+   not output position. It still belongs in `log.csv` as a health check.
+4. **Output-side verification:** the encoder cannot certify output
+   position, so check the arm physically (pointer/mark) or via the
+   camera — the blob's pixel position is an output-side observation, and
+   `log.csv`'s `blob_x`/`blob_y` columns already record it per capture.
+   Same commanded angle should put the spot at the same pixel after a
+   reversal.
+5. Optional upgrade: a second encoder on the output shaft makes
+   strategy 3 viable and gives true output telemetry.
 
 ## Measuring the backlash
 
-Using the existing tooling:
+Encoder counts cannot measure the slack (they see the rotor, which
+traverses the slack freely). Measure at the output instead:
 
-1. Move `0 -> -90`, record encoder counts at the stop.
-2. Move `-90 -> 0` (reversal), record encoder counts.
-3. `|steps - enc|` in counts = slack (observed ≈ 28 counts ≈ 3 deg).
-4. Repeat at several positions across the travel range and for both
+1. Mark a reference on the output arm, or use the camera blob position
+   as the output indicator.
+2. Approach a reference angle from one direction, note the output
+   reading; then overshoot past it, return from the *other* direction,
+   note the reading again. The difference = backlash at that position
+   (observed ≈ 3 deg on DET_AZ).
+3. Repeat at several positions across the travel range and for both
    axes — use the worst case plus margin as `overshoot`.
 
 ## Verification
 
 - After compensation, `0 -> -90 -> 0` should land within step resolution
-  (~0.1 deg) of 0 on the encoder, in both directions.
+  (~0.1 deg) of 0 **at the output** (physical mark or blob position) —
+  the encoder will show ~0 delta either way and proves nothing here.
 - `log.csv`'s `pol_delta`/`az_delta` columns (steps − encoder) should
-  drop to ~0 after moves that end in a reversal.
+  stay ~0 — they now guard against lost steps, not backlash.
