@@ -91,7 +91,8 @@ introduces backlash); limited by step resolution (~0.11 deg at
 **And a hard limit for this rig:** the encoder sits on the motor shaft,
 upstream of the belt — it cannot see output-side backlash at all, so an
 encoder-driven nudge loop would "correct" errors that aren't there.
-This strategy only works after an output-side encoder is fitted.
+This strategy only works after an output-side sensor is fitted
+(see *Output-side sensing options* below).
 
 ### 4. Mechanical preload
 
@@ -100,6 +101,39 @@ direct-drive stage.
 
 **Pros:** eliminates the error at the source.
 **Cons:** requires hardware changes.
+
+## Output-side sensing options
+
+Both sensors below mount on the **output shaft**, which makes backlash
+visible (strategy 3 becomes viable) and gives an absolute zero —
+positions stop being "counts relative to power-on".
+
+### AS5600 magnetic encoder (recommended)
+
+A diametric magnet on the end of the output shaft plus an AS5600 module
+(~$5, I2C to the same Arduino).
+
+- 12-bit resolution = **~0.09 deg/count** — fine enough to verify
+  sub-0.1 deg positioning
+- Contactless: no wiper wear, no analog noise, no ADC conditioning
+- Absolute angle at power-on: doubles as the missing home reference
+- Minimal firmware: one I2C read, reportable alongside `STEPS`
+
+### Potentiometer
+
+A quality conductive-plastic pot coupled to the output shaft, read by an
+Arduino ADC pin. The classic servo arrangement — works, but coarser:
+
+- 10-bit ADC across ~180-270 deg of travel ≈ **0.2-0.3 deg/count ideal**,
+  realistically ~2x worse with noise and supply ripple — good enough to
+  detect gross error, marginal for verifying 0.1 deg positioning
+- Needs oversampling/averaging, a backlash-free shaft coupling, and a
+  pot with specified linearity (not a panel pot)
+- Multi-turn travel needs a multi-turn pot or gearing (which can
+  reintroduce slack)
+
+Use a pot if one is on hand and +-0.3 deg is acceptable; if ordering
+parts, the AS5600 does the same job strictly better.
 
 ## Recommended implementation for this rig
 
@@ -120,8 +154,9 @@ direct-drive stage.
    `log.csv`'s `blob_x`/`blob_y` columns already record it per capture.
    Same commanded angle should put the spot at the same pixel after a
    reversal.
-5. Optional upgrade: a second encoder on the output shaft makes
-   strategy 3 viable and gives true output telemetry.
+5. Optional upgrade: an output-side sensor (AS5600 or pot — see above)
+   makes strategy 3 viable and gives true output telemetry plus an
+   absolute zero reference.
 
 ## Measuring the backlash
 
