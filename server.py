@@ -21,6 +21,14 @@ Serves a single-page UI plus a small JSON API:
                          -> sends "MAXV <motor> <v>" / "MAXA <motor> <v>"
                          per entry; each ends with a bare "OK" after its
                          "SUCCESS ..." line, or fails on "ERROR ...".
+    GET/POST /api/repeatability {"iterations": 50}
+                         -> repeatability test settings
+    POST /api/repeatability/start {"targets": [{"index", "offset", "polar",
+                         "azimuth"}, ...], "start_offset": 0}
+                         -> runs the test in a background thread
+                         (docs/repeatability-test.md); 409 if one is running
+    POST /api/repeatability/stop  -> ends the run after the current step
+    GET  /api/repeatability/status -> progress, last blob, run log path
 
 Commands are written back-to-back so the FreeRTOS firmware can move the
 motors in parallel; the reply is accumulated until each command's
@@ -34,6 +42,7 @@ import html
 import io
 import json
 import math
+import random
 import re
 import threading
 import time
@@ -131,18 +140,21 @@ class SerialManager:
         time.sleep(RESET_DELAY)          # let the Arduino finish rebooting
         self._ser.reset_input_buffer()   # drop bootloader chatter
 
-    def send(self, commands, timeout: float = RESPONSE_TIMEOUT, acks=None):
+    def send(self, commands, timeout: float = RESPONSE_TIMEOUT, acks=None,
+             record=True):
         """Write all commands back-to-back (FreeRTOS runs the motors in
         parallel), then read until every command's '<MOTOR> OK' ack has been
         seen, in whatever order they arrive. Returns (all_acked, text).
         Pass acks to override the expected completion lines (e.g. MAXV/MAXA
-        commands end with a bare 'OK'); an 'ERROR' line always fails fast."""
+        commands end with a bare 'OK'); an 'ERROR' line always fails fast.
+        record=False keeps internal polling out of _last_commands."""
         if isinstance(commands, str):
             commands = [commands]
         if acks is None:
             acks = [expected_ack(c) for c in commands]
         with self._lock:
-            self._last_commands = list(commands)
+            if record:
+                self._last_commands = list(commands)
             if self.simulate:
                 time.sleep(0.2)
                 lines = [f"SIMULATED: {c}" for c in commands]
@@ -532,11 +544,7 @@ class CameraManager:
                 cells.append(m["steps"] - m["enc"] if m else "")
             cells.append(f'"{last_cmd.replace(chr(34), chr(34)*2)}"')
             # largest blob's centre, centre-origin px like the overlay labels
-            if blobs:
-                cells += [round(blobs[0].x - self.size[0] / 2, 1),
-                          round(blobs[0].y - self.size[1] / 2, 1)]
-            else:
-                cells += ["", ""]
+            cells += self.blob_centre(blobs) or ["", ""]
             f.write(",".join(str(c) for c in cells) + "\n")
 
     def _publish(self, data, mime, blobs=None):
@@ -553,10 +561,212 @@ class CameraManager:
                 return None, None, None, after_seq
             return *self._frame, self._seq
 
+    def blob_centre(self, blobs):
+        """Largest blob's centre in centre-origin px (as the overlay labels
+        and log.csv use), or None when nothing was detected."""
+        if not blobs:
+            return None
+        return (round(blobs[0].x - self.size[0] / 2, 1),
+                round(blobs[0].y - self.size[1] / 2, 1))
+
+
+def read_positions(manager, camera):
+    """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK' (falls back to
+    the reply's last two integers). Feeds the camera's position overlay.
+    -> (ok, {motor: {"steps", "enc"}}, reply_text)"""
+    # STEPS reads are internal polling: keep the last *real* command in
+    # _last_commands so captures log e.g. the move, not this query
+    motors, lines, ok = {}, [], True
+    for motor in ("DET_POL", "DET_AZ", "LIGHT_POL", "LIGHT_AZ"):
+        ok, text = manager.send(f"STEPS {motor}", acks=["OK"], record=False)
+        lines.append(text)
+        if not ok:
+            break
+        m = re.search(r"(-?\d+)\s*,\s*(-?\d+)", text)
+        nums = ([int(m[1]), int(m[2])] if m
+                else [int(n) for n in re.findall(r"-?\d+", text)][-2:])
+        if len(nums) >= 2:
+            motors[motor] = {"steps": nums[0], "enc": nums[1]}
+    if motors:
+        camera.set_positions(motors)
+    return ok, motors, "\n".join(lines)
+
+
+def move(manager, camera, angles):
+    """Absolute move with backlash compensation. angles: subset of
+    {"polar", "azimuth", "light_polar", "light_azimuth"} -> degrees (None =
+    leave that axis alone). -> (all_acked, reply_text)"""
+    # (head, target, motor, dir_needed, overshoot_target|None) per axis
+    plan = []
+    for key, head in (
+        ("polar", "DET_POL_ABS"), ("azimuth", "DET_AZ_ABS"),
+        ("light_polar", "LIGHT_POL_ABS"), ("light_azimuth", "LIGHT_AZ_ABS"),
+    ):
+        a = angles.get(key)
+        if a is None:
+            continue
+        motor = head.removesuffix("_ABS")
+        st = manager._motion[motor]
+        if st["target"] is None or a == st["target"]:
+            dir_needed = 0
+        else:
+            dir_needed = 1 if a > st["target"] else -1
+        overshoot = None
+        if BACKLASH["enabled"] and motor in BACKLASH["overshoot_deg"]:
+            ad = BACKLASH["approach_dir"][motor]
+            # Overshoot-then-approach whenever the engagement state is
+            # unknown (first move, bump, prior failure), the move goes
+            # against approach_dir, OR it reverses the last commanded
+            # direction — the final approach segment then always seats
+            # the slack the same way (docs/backlash-compensation.md).
+            if (st["last_dir"] != ad
+                    or dir_needed == -ad
+                    or (dir_needed
+                        and dir_needed != st["last_cmd_dir"])):
+                overshoot = a - ad * BACKLASH["overshoot_deg"][motor]
+        plan.append((head, a, motor, dir_needed, overshoot))
+
+    pre = [f"{h}:{format_angle(o)}" for h, _, _, _, o in plan
+           if o is not None]
+    final = [f"{h}:{format_angle(a)}" for h, a, _, _, _ in plan]
+    # two sequential batches: overshoot must complete before the final
+    # approach (same-motor acks would also collide in a single batch)
+    ok, lines = True, []
+    for commands in (pre, final):
+        if not commands:
+            continue
+        ok, text = manager.send(commands)
+        lines.append(text)
+        if not ok:
+            break
+    if ok:
+        for _, a, motor, dir_needed, overshoot in plan:
+            st = manager._motion[motor]
+            st["target"] = a
+            if dir_needed:
+                st["last_cmd_dir"] = dir_needed
+            if overshoot is not None:
+                st["last_dir"] = BACKLASH["approach_dir"][motor]
+            elif dir_needed:
+                st["last_dir"] = dir_needed
+        read_positions(manager, camera)  # keep the position overlay current
+    else:
+        for st in manager._motion.values():  # state now unknown
+            st["target"] = st["last_dir"] = st["last_cmd_dir"] = None
+    return ok, "\n".join(lines)
+
+
+def capture(manager, camera):
+    """Save the next frame (+ log.csv row) with fresh positions.
+    -> (path, blobs), or (None, None) if no frame arrived"""
+    try:
+        camera.start()  # revive a camera the capture loop gave up on
+    except Exception:
+        pass
+    last_cmd = "; ".join(manager._last_commands)
+    read_positions(manager, camera)  # fresh counts for the overlay + log row
+    # take a frame rendered after the position update, so its baked-in
+    # text is current (seq snapshot must come after read_positions)
+    data, mime, blobs, _ = camera.wait_frame(camera.seq, timeout=3)
+    if data is None:
+        return None, None
+    path = camera.save_capture(data, mime, camera._positions, last_cmd, blobs)
+    return path, blobs
+
+
+# repeatability test (docs/repeatability-test.md); iterations is editable
+# via POST /api/repeatability and the /configure page
+REPEATABILITY = {"iterations": 20, "settle_s": 1.0}
+
+
+class RepeatabilityRun:
+    """Background loop: jump to a random grating ray (never the current
+    one), settle, capture, log the largest blob; repeat `iterations` times.
+    A failed move stops the run; a missing blob is logged empty."""
+
+    _HEADER = ("iter,index,offset,target_polar,target_azimuth,"
+               "pol_deg,az_deg,blob_x,blob_y,file")
+
+    def __init__(self, manager, camera, targets, start_index, iterations,
+                 settle_s):
+        self.manager, self.camera = manager, camera
+        self.targets = targets
+        self.iterations = iterations
+        self.settle_s = settle_s
+        self._current = start_index
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        now = datetime.now()
+        day_dir = IMAGES_DIR / now.strftime("%Y-%m-%d")
+        day_dir.mkdir(parents=True, exist_ok=True)
+        self.log = day_dir / f"repeatability-{now.strftime('%H-%M-%S')}.csv"
+        self.log.write_text(self._HEADER + "\n")
+        self._status = {"running": True, "iteration": 0,
+                        "iterations": iterations, "current": None,
+                        "last_blob": None, "error": None,
+                        "log": str(self.log.relative_to(IMAGES_DIR.parent))}
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    @property
+    def running(self):
+        return self._status["running"]
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self._status)
+
+    def _set(self, **kw):
+        with self._lock:
+            self._status.update(kw)
+
+    def _run(self):
+        try:
+            for i in range(1, self.iterations + 1):
+                if self._stop.is_set():
+                    break
+                nxt = random.choice([t for t in self.targets
+                                     if t["index"] != self._current])
+                self._set(iteration=i, current=dict(nxt))
+                ok, text = move(self.manager, self.camera,
+                                {"polar": nxt["polar"],
+                                 "azimuth": nxt["azimuth"]})
+                if not ok:
+                    self._set(error=text or "move failed")
+                    break
+                self._current = nxt["index"]
+                time.sleep(self.settle_s)
+                path, blobs = capture(self.manager, self.camera)
+                centre = self.camera.blob_centre(blobs)
+                self._set(last_blob=list(centre) if centre else None)
+                self._log_row(i, nxt, centre, path)
+        except Exception as exc:
+            self._set(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            self._set(running=False)
+
+    def _log_row(self, i, target, centre, path):
+        pos = self.camera._positions
+        degs = [f"{pos[m]['enc'] / STEPS_PER_DEG[m]:.2f}" if m in pos else ""
+                for m in ("DET_POL", "DET_AZ")]
+        cells = [i, target["index"], format_angle(target["offset"]),
+                 format_angle(target["polar"]),
+                 format_angle(target["azimuth"]), *degs,
+                 *(centre or ("", "")), path.name if path else ""]
+        with self.log.open("a") as f:
+            f.write(",".join(str(c) for c in cells) + "\n")
+
 
 class Handler(BaseHTTPRequestHandler):
     manager: SerialManager = None  # set in main()
     camera: CameraManager = None   # set in main()
+    run = None                     # latest RepeatabilityRun
+    _run_lock = threading.Lock()
 
     def _send_json(self, code: int, payload: dict):
         body = json.dumps(payload).encode()
@@ -777,6 +987,10 @@ class Handler(BaseHTTPRequestHandler):
                 "overshoot_deg": dict(BACKLASH["overshoot_deg"]),
                 "state": {m: dict(s)
                           for m, s in self.manager._motion.items()}})
+        elif self.path == "/api/repeatability":
+            self._send_json(200, dict(REPEATABILITY))
+        elif self.path == "/api/repeatability/status":
+            self._repeatability_status()
         elif self.path == "/api/blob-settings":
             if blob_detector is None:
                 self._send_json(503, {"error": "blob detection unavailable"})
@@ -836,24 +1050,73 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _capture(self):
-        try:
-            self.camera.start()  # revive a camera the capture loop gave up on
-        except Exception:
-            pass
-        last_cmd = "; ".join(self.manager._last_commands)
-        self._read_positions()  # fresh counts for the overlay + log row
-        # take a frame rendered after the position update, so its baked-in
-        # text is current (seq snapshot must come after _read_positions)
-        data, mime, blobs, _ = self.camera.wait_frame(self.camera.seq,
-                                                    timeout=3)
-        if data is None:
+        path, _ = capture(self.manager, self.camera)
+        if path is None:
             self._send_json(503, {"error": "no frame captured yet"})
             return
-        path = self.camera.save_capture(data, mime, self.camera._positions,
-                                        last_cmd, blobs)
         self._send_json(200, {"ok": True,
                               "path": str(path.relative_to(
                                       IMAGES_DIR.parent))})
+
+    def _repeatability_settings(self, data):
+        """{"iterations": N} — how many moves a repeatability run makes."""
+        v = data.get("iterations")
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or v != int(v) or v < 1):
+            self._send_json(400, {"error": "'iterations' must be an "
+                                          "integer >= 1"})
+            return
+        REPEATABILITY["iterations"] = int(v)
+        self._send_json(200, {"ok": True, **REPEATABILITY})
+
+    def _repeatability_start(self, data):
+        """{"targets": [{"index", "offset", "polar", "azimuth"}, ...],
+        "start_offset": 0.0} — detector positions per grating ray, computed
+        by the browser from the grating's polar/fan."""
+        try:
+            targets = []
+            for t in data.get("targets") or []:
+                vals = {k: t[k] for k in ("index", "offset", "polar",
+                                          "azimuth")}
+                if any(isinstance(v, bool) or not math.isfinite(float(v))
+                       for v in vals.values()):
+                    raise ValueError
+                targets.append({"index": int(vals["index"]),
+                                **{k: float(vals[k]) for k in
+                                   ("offset", "polar", "azimuth")}})
+            start_offset = data.get("start_offset", 0.0)
+            if isinstance(start_offset, bool):
+                raise ValueError
+            start_offset = float(start_offset)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self._send_json(400, {"error": "targets need finite 'index', "
+                                          "'offset', 'polar' and 'azimuth'"})
+            return
+        if len({t["index"] for t in targets}) < 2:
+            self._send_json(400, {"error": "need at least 2 distinct "
+                                          "targets"})
+            return
+        start = next((t["index"] for t in targets
+                      if math.isclose(t["offset"], start_offset,
+                                      abs_tol=1e-9)), None)
+        with Handler._run_lock:
+            if Handler.run is not None and Handler.run.running:
+                self._send_json(409, {"error": "repeatability test "
+                                               "already running"})
+                return
+            Handler.run = RepeatabilityRun(
+                self.manager, self.camera, targets, start,
+                REPEATABILITY["iterations"], REPEATABILITY["settle_s"])
+            Handler.run.start()
+        self._send_json(200, {"ok": True, **Handler.run.snapshot()})
+
+    def _repeatability_status(self):
+        run = self.run
+        self._send_json(200, run.snapshot() if run else
+                        {"running": False, "iteration": 0,
+                         "iterations": REPEATABILITY["iterations"],
+                         "current": None, "last_blob": None,
+                         "error": None, "log": None})
 
     def do_POST(self):
         data = self._read_json()
@@ -873,10 +1136,21 @@ class Handler(BaseHTTPRequestHandler):
             self._position_scale(data)
         elif self.path == "/api/backlash":
             self._backlash(data)
+        elif self.path == "/api/repeatability":
+            self._repeatability_settings(data)
+        elif self.path == "/api/repeatability/start":
+            self._repeatability_start(data)
+        elif self.path == "/api/repeatability/stop":
+            if self.run is not None:
+                self.run.stop()
+            self._send_json(200, {"ok": True})
         else:
             self._send_json(404, {"error": "not found"})
 
     def _rotate(self, data):
+        if self.run is not None and self.run.running:
+            self._send_json(409, {"error": "repeatability test running"})
+            return
 
         def angle_of(key):
             v = data.get(key)
@@ -898,68 +1172,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "angles must be finite numbers"})
             return
 
-        # (head, target, motor, dir_needed, overshoot_target|None) per axis
-        plan = []
-        for head, a in (
-            ("DET_POL_ABS", polar), ("DET_AZ_ABS", azimuth),
-            ("LIGHT_POL_ABS", light_polar), ("LIGHT_AZ_ABS", light_azimuth),
-        ):
-            if a is None:
-                continue
-            motor = head.removesuffix("_ABS")
-            st = self.manager._motion[motor]
-            if st["target"] is None or a == st["target"]:
-                dir_needed = 0
-            else:
-                dir_needed = 1 if a > st["target"] else -1
-            overshoot = None
-            if BACKLASH["enabled"] and motor in BACKLASH["overshoot_deg"]:
-                ad = BACKLASH["approach_dir"][motor]
-                # Overshoot-then-approach whenever the engagement state is
-                # unknown (first move, bump, prior failure), the move goes
-                # against approach_dir, OR it reverses the last commanded
-                # direction — the final approach segment then always seats
-                # the slack the same way (docs/backlash-compensation.md).
-                if (st["last_dir"] != ad
-                        or dir_needed == -ad
-                        or (dir_needed
-                            and dir_needed != st["last_cmd_dir"])):
-                    overshoot = a - ad * BACKLASH["overshoot_deg"][motor]
-            plan.append((head, a, motor, dir_needed, overshoot))
-        if not plan:
+        angles = {"polar": polar, "azimuth": azimuth,
+                  "light_polar": light_polar, "light_azimuth": light_azimuth}
+        if all(a is None for a in angles.values()):
             self._send_json(400, {"error": "expected 'polar', 'azimuth', "
                                           "'light_polar' and/or "
                                           "'light_azimuth'"})
             return
-
-        pre = [f"{h}:{format_angle(o)}" for h, _, _, _, o in plan
-               if o is not None]
-        final = [f"{h}:{format_angle(a)}" for h, a, _, _, _ in plan]
-        # two sequential batches: overshoot must complete before the final
-        # approach (same-motor acks would also collide in a single batch)
-        ok, lines = True, []
-        for commands in (pre, final):
-            if not commands:
-                continue
-            ok, text = self.manager.send(commands)
-            lines.append(text)
-            if not ok:
-                break
-        if ok:
-            for _, a, motor, dir_needed, overshoot in plan:
-                st = self.manager._motion[motor]
-                st["target"] = a
-                if dir_needed:
-                    st["last_cmd_dir"] = dir_needed
-                if overshoot is not None:
-                    st["last_dir"] = BACKLASH["approach_dir"][motor]
-                elif dir_needed:
-                    st["last_dir"] = dir_needed
-            self._read_positions()  # keep the position overlay current
-        else:
-            for st in self.manager._motion.values():  # state now unknown
-                st["target"] = st["last_dir"] = st["last_cmd_dir"] = None
-        self._send_json(200, {"ok": ok, "response": "\n".join(lines)})
+        ok, text = move(self.manager, self.camera, angles)
+        self._send_json(200, {"ok": ok, "response": text})
 
     def _configure(self, data):
         """Motor limits: {"maxv": {"DET_POL": 600}, "maxa": {"DET_AZ": 30}}.
@@ -1021,27 +1242,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, **self.camera.blob_settings()})
 
     def _read_positions(self):
-        """'STEPS <motor>' -> '<steps>,<enc_count>' then 'OK' (falls back to
-        the reply's last two integers). Feeds the camera's position overlay.
-        -> (ok, {motor: {"steps", "enc"}}, reply_text)"""
-        # STEPS reads are internal polling: keep the last *real* command in
-        # _last_commands so captures log e.g. the move, not this query
-        saved = self.manager._last_commands
-        motors, lines, ok = {}, [], True
-        for motor in ("DET_POL", "DET_AZ", "LIGHT_POL", "LIGHT_AZ"):
-            ok, text = self.manager.send(f"STEPS {motor}", acks=["OK"])
-            lines.append(text)
-            if not ok:
-                break
-            m = re.search(r"(-?\d+)\s*,\s*(-?\d+)", text)
-            nums = ([int(m[1]), int(m[2])] if m
-                    else [int(n) for n in re.findall(r"-?\d+", text)][-2:])
-            if len(nums) >= 2:
-                motors[motor] = {"steps": nums[0], "enc": nums[1]}
-        self.manager._last_commands = saved
-        if motors:
-            self.camera.set_positions(motors)
-        return ok, motors, "\n".join(lines)
+        return read_positions(self.manager, self.camera)
 
     def _test_grating(self):
         """Ray offsets of the measured test grating (degrees from the

@@ -34,6 +34,7 @@
           border: none; border-radius: 20px; cursor: pointer;
           box-shadow: 0 0 0 1px #999; }
   #zero:active { background: #dcdcdc; }
+  #repeat { padding: .6rem 1.4rem; font-size: 1.1rem; box-shadow: 0 0 0 1px #999; }
   .angle {
     width: 5.5rem; font: inherit; font-size: 1rem; padding: .35rem .6rem;
     border: none; border-radius: 20px; box-shadow: 0 0 0 1px #ddd;
@@ -162,6 +163,7 @@
 <div class="buttons">
   <button id="send" class="ring-only">Send</button>
   <button id="zero">Zero</button>
+  <button id="repeat">Repeatability test</button>
 </div>
 
 <div id="status"></div>
@@ -198,6 +200,9 @@ const spacingInput = document.getElementById('spacingInput');
 const testGratingBtn = document.getElementById('testGrating');
 const gratingNote = document.getElementById('gratingNote');
 const rayTable = document.getElementById('rayTable');
+const repeatBtn = document.getElementById('repeat');
+let repPoll = null;  // status poll interval while a repeatability run is active
+const repRunning = () => repPoll !== null;
 
 // polar: elevation (-180..180, 0 = front equator, +90 = north pole)
 // azimuth: orbit around vertical (-180..180, 0 = right limb, +90 = back)
@@ -417,6 +422,12 @@ function rayDir(g, deg) {
     .applyAxisAngle(X_AXIS, g.roll * Math.PI / 180)
     .applyAxisAngle(Z_AXIS, g.polar * Math.PI / 180);
 }
+// detector polar/azimuth that catches the ray at offset deg
+function rayHit(g, deg) {
+  const d = rayDir(g, deg);
+  return { polar: Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) * 180 / Math.PI,
+           azimuth: normalize(Math.atan2(d.x, d.z) * 180 / Math.PI - 90) };
+}
 
 // keys: /api/rotate fields carrying this component's angles
 const comps = {
@@ -439,12 +450,8 @@ function syncComp(c) {
     c.rollGroup.rotation.x = c.roll * RAD;
     c.body.scale.setScalar(c === sel ? 1.25 : 1);
     // detector polar/azimuth needed to catch each ray, for the table
-    c.hits = c.rays.children.filter(o => o.isMesh).map(o => {
-      const d = rayDir(c, o.userData.angle);
-      return { a: o.userData.angle,
-               polar: Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) / RAD,
-               azimuth: normalize(Math.atan2(d.x, d.z) / RAD - 90) };
-    });
+    c.hits = c.rays.children.filter(o => o.isMesh).map(o =>
+      ({ a: o.userData.angle, ...rayHit(c, o.userData.angle) }));
     return;
   }
   const n = pt(c.polar, c.azimuth);      // unit sphere: position = outward normal
@@ -498,7 +505,10 @@ function syncVisuals() {
 // the grating (visual only) has no azimuth, Sweep or Send
 function updateControls() {
   document.querySelectorAll('.buttons input, .buttons button')
-    .forEach(el => el.disabled = !sel.shown);
+    .forEach(el => el.disabled = !sel.shown && el !== repeatBtn);
+  // a repeatability run owns the detector: no manual moves meanwhile
+  document.querySelectorAll('#send, .sweep')
+    .forEach(el => el.disabled ||= repRunning());
   const g = sel.kind === 'grating';
   document.querySelectorAll('.ring-only').forEach(el => el.hidden = g);
   document.querySelectorAll('.grating-only').forEach(el => el.hidden = !g);
@@ -723,7 +733,7 @@ document.getElementById('zero').addEventListener('click', () => {
 
 // only the selected component moves
 document.getElementById('send').addEventListener('click', () => {
-  if (!sweeping() && sel.shown && sel.kind === 'ring')
+  if (!sweeping() && !repRunning() && sel.shown && sel.kind === 'ring')
     send({ [sel.keys.polar]: sel.polar, [sel.keys.azimuth]: sel.azimuth });
 });
 
@@ -738,6 +748,7 @@ const sweepBtns = {};
 document.querySelectorAll('.sweep').forEach(b => {
   sweepBtns[b.dataset.axis] = b;
   b.addEventListener('click', () => {
+    if (repRunning()) return;
     const axis = b.dataset.axis;
     setSweep(activeSweep && activeSweep.axis === axis ? null : { comp: sel, axis });
     if (activeSweep) sweepLoop(activeSweep);
@@ -764,6 +775,85 @@ async function sweepLoop({ comp, axis }) {
       setSweep(null);  // stop on error / timeout
   }
 }
+
+// --- repeatability test (docs/repeatability-test.md): the server runs the
+// loop; the browser only supplies each ray's detector position (from the
+// grating's current polar/fan) and polls progress ---
+let repIter = null;  // last iteration shown, to refresh only on change
+function setRepeat(on) {
+  clearInterval(repPoll);
+  repIter = null;
+  repPoll = on ? setInterval(pollRepeat, 1000) : null;
+  repeatBtn.textContent = on ? 'Stop' : 'Repeatability test';
+  updateControls();
+}
+
+function showError(msg) {
+  statusEl.textContent = msg;
+  statusEl.className = 'err';
+}
+
+repeatBtn.addEventListener('click', async () => {
+  if (repRunning()) {
+    fetch('/api/repeatability/stop', { method: 'POST', body: '{}' })
+      .catch(() => {});
+    return;
+  }
+  if (sweeping()) setSweep(null);
+  try {
+    const j = await fetch('/api/test-grating').then(r => r.json());
+    if (!j.offsets || !j.offsets.length) throw 0;
+    // rays at >=90° never reach the sphere (see buildRays)
+    const targets = j.offsets
+      .map((a, index) => ({ index, offset: a, ...rayHit(comps.grating, a) }))
+      .filter(t => Math.abs(t.offset) < 90);
+    const r = await fetch('/api/repeatability/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets, start_offset: 0 }),
+    }).then(r => r.json());
+    if (r.error) return showError(r.error);
+  } catch {
+    return showError('could not start repeatability test');
+  }
+  statusEl.textContent = 'repeatability test starting…';
+  statusEl.className = '';
+  setRepeat(true);
+});
+
+async function pollRepeat() {
+  let s;
+  try {
+    s = await fetch('/api/repeatability/status').then(r => r.json());
+  } catch { return; }  // transient: try again next tick
+  if (s.running && !repRunning()) setRepeat(true);  // run started elsewhere
+  if (!repRunning()) return;
+  const blob = s.last_blob ? `last blob (${s.last_blob.join(', ')})` : 'no blob';
+  if (s.current && s.iteration !== repIter) {
+    repIter = s.iteration;
+    comps.detector.polar = s.current.polar;
+    comps.detector.azimuth = s.current.azimuth;
+    syncVisuals();
+    readSteps();
+  }
+  const sgn = a => (a > 0 ? '+' : '') + +a.toFixed(2);
+  const where = s.current ? ` · offset ${sgn(s.current.offset)}°` : '';
+  if (s.running) {
+    statusEl.textContent = `${s.iteration}/${s.iterations}${where} · ${blob}`;
+    statusEl.className = '';
+    return;
+  }
+  setRepeat(false);
+  if (s.error) showError(`repeatability stopped at ${s.iteration}/` +
+                         `${s.iterations}: ${s.error}`);
+  else {
+    const how = s.iteration < s.iterations ? 'stopped' : 'done';
+    statusEl.textContent = `repeatability ${how} ${s.iteration}/` +
+      `${s.iterations} · ${s.log}`;
+    statusEl.className = '';
+  }
+}
+pollRepeat();  // pick up a run that is already going (e.g. after a reload)
 
 const fmtAngle = a => Number.isInteger(a) ? String(a) : String(+a.toFixed(6));
 const CMD = { polar: 'DET_POL_ABS', azimuth: 'DET_AZ_ABS',

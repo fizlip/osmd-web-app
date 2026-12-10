@@ -1,4 +1,12 @@
+import csv
+import json
+import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import server
@@ -128,6 +136,159 @@ class ReconnectTest(unittest.TestCase):
     @staticmethod
     def _always_dead():
         raise RuntimeError("camera disconnected")
+
+
+class FakeFrameCamera(server.CameraManager):
+    """CameraManager whose frames come from a script: each wait_frame()
+    pops the next blob list (an empty list = no blob detected)."""
+
+    def __init__(self, blob_script, on_frame=None):
+        super().__init__()
+        self.blob_script = list(blob_script)
+        self.on_frame = on_frame or (lambda n: None)
+        self.frames = 0
+
+    def start(self):
+        pass
+
+    def wait_frame(self, after_seq, timeout=10.0):
+        self.frames += 1
+        self.on_frame(self.frames)
+        blobs = self.blob_script.pop(0) if self.blob_script else []
+        return b"jpeg", "image/jpeg", blobs, after_seq + 1
+
+
+def blob(x, y):
+    return SimpleNamespace(x=x, y=y)
+
+
+TARGETS = [{"index": i, "offset": a, "polar": a, "azimuth": 0.0}
+           for i, a in enumerate([40.34, 18.91, 0.0, -17.0, -37.0])]
+
+
+class RepeatabilityTest(unittest.TestCase):
+    def setUp(self):
+        patch.object(server.time, "sleep").start()  # no settle/serial delay
+        patch.object(server.Handler, "log_message").start()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch.object(server, "IMAGES_DIR", Path(tmp.name) / "images").start()
+        self.addCleanup(patch.stopall)
+        self.saved = dict(server.REPEATABILITY)
+        self.addCleanup(server.REPEATABILITY.update, self.saved)
+
+        self.camera = FakeFrameCamera([])
+        server.Handler.manager = server.SerialManager("x", 0, simulate=True)
+        server.Handler.camera = self.camera
+        server.Handler.run = None
+        self.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0),
+                                                server.Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def api(self, path, body=None):
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}{path}"
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, method=(
+            "GET" if body is None else "POST"))
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def run_to_end(self, targets=TARGETS, iterations=10):
+        self.api("/api/repeatability", {"iterations": iterations})
+        code, body = self.api("/api/repeatability/start",
+                              {"targets": targets, "start_offset": 0})
+        self.assertEqual(code, 200, body)
+        server.Handler.run.thread.join(10)
+        _, status = self.api("/api/repeatability/status")
+        self.assertFalse(status["running"])
+        with (server.IMAGES_DIR.parent / status["log"]).open() as f:
+            return status, list(csv.DictReader(f))
+
+    def test_settings_round_trip_and_validation(self):
+        self.assertEqual(self.api("/api/repeatability", {"iterations": 7})[0],
+                         200)
+        self.assertEqual(self.api("/api/repeatability")[1]["iterations"], 7)
+        for bad in (0, 2.5, "3", True, None):
+            code, _ = self.api("/api/repeatability", {"iterations": bad})
+            self.assertEqual(code, 400, bad)
+        self.assertEqual(self.api("/api/repeatability")[1]["iterations"], 7)
+
+    def test_start_rejects_bad_targets(self):
+        for targets in ([], TARGETS[:1], [TARGETS[0], TARGETS[0]],
+                        [TARGETS[0], {**TARGETS[1], "polar": "nan"}],
+                        [TARGETS[0], {"index": 1}]):
+            code, _ = self.api("/api/repeatability/start",
+                               {"targets": targets})
+            self.assertEqual(code, 400, targets)
+
+    def test_run_visits_random_rays_never_repeating_the_current_one(self):
+        status, rows = self.run_to_end(iterations=10)
+        self.assertIsNone(status["error"])
+        self.assertEqual(status["iteration"], 10)
+        self.assertEqual([r["iter"] for r in rows],
+                         [str(i) for i in range(1, 11)])
+        indices = [r["index"] for r in rows]
+        self.assertNotEqual(indices[0], "2")  # starts on the 0.00 ray
+        self.assertTrue(all(a != b for a, b in zip(indices, indices[1:])))
+        for r in rows:  # target matches the ray it claims
+            t = TARGETS[int(r["index"])]
+            self.assertEqual(float(r["target_polar"]), t["polar"])
+            self.assertTrue(r["file"].endswith(".jpg"))
+
+    def test_missing_blob_is_logged_empty_and_the_run_continues(self):
+        self.camera.blob_script = [[blob(330, 230)], [], [blob(320, 240)]]
+        status, rows = self.run_to_end(iterations=3)
+        self.assertIsNone(status["error"])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0]["blob_x"], rows[0]["blob_y"]),
+                         ("10.0", "-10.0"))
+        self.assertEqual((rows[1]["blob_x"], rows[1]["blob_y"]), ("", ""))
+        self.assertEqual((rows[2]["blob_x"], rows[2]["blob_y"]),
+                         ("0.0", "0.0"))
+        self.assertEqual(status["last_blob"], [0.0, 0.0])
+
+    def test_stop_ends_the_run_after_the_current_step(self):
+        self.camera.on_frame = lambda n: n == 3 and server.Handler.run.stop()
+        status, rows = self.run_to_end(iterations=1000)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(status["iteration"], 3)
+
+    def test_failed_move_stops_the_run_with_an_error(self):
+        mgr = server.Handler.manager
+        real_send = mgr.send
+        mgr.send = lambda cmds, **kw: (
+            (False, "ERROR stall") if "ABS" in str(cmds)
+            else real_send(cmds, **kw))
+        status, rows = self.run_to_end(iterations=5)
+        self.assertEqual(rows, [])
+        self.assertIn("ERROR stall", status["error"])
+
+    def test_second_start_and_manual_moves_are_refused_while_running(self):
+        server.Handler.run = SimpleNamespace(running=True)
+        code, _ = self.api("/api/repeatability/start", {"targets": TARGETS})
+        self.assertEqual(code, 409)
+        self.assertEqual(self.api("/api/rotate", {"polar": 10})[0], 409)
+
+    def test_rotate_and_capture_still_work_after_the_refactor(self):
+        code, body = self.api("/api/rotate", {"polar": 10, "azimuth": -5})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"])
+        self.assertIn("DET_POL_ABS:10", body["response"])
+        self.assertEqual(self.api("/api/rotate", {})[0], 400)
+        self.api("/api/steps")  # polling must not become the logged command
+        code, body = self.api("/api/capture", {})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["path"].startswith("images/"))
+        log = (server.IMAGES_DIR.parent / body["path"]).with_name("log.csv")
+        with log.open() as f:
+            last_cmd = list(csv.DictReader(f))[-1]["last_cmd"]
+        self.assertIn("DET_POL_ABS:10", last_cmd)
+        self.assertNotIn("STEPS", last_cmd)
 
 
 if __name__ == "__main__":

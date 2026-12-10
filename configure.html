@@ -146,6 +146,14 @@
   (use after the arm is bumped or moved by hand)
 </div>
 
+<table>
+  <tr><th></th><th>iterations</th></tr>
+  <tr><td class="motor">Repeatability</td>
+      <td><input id="rep-iter" type="number" step="1" min="1"></td></tr>
+</table>
+<div class="note">moves per repeatability test (started from the
+controls page) — see docs/repeatability-test.md</div>
+
 <script>
 const statusEl = document.getElementById('status');
 
@@ -245,6 +253,21 @@ for (const [motor, el] of Object.entries(dirEls))
     blPost({ approach_dir: { [motor]: parseInt(el.value, 10) } }));
 document.getElementById('reprime').addEventListener('click', () =>
   blPost({ reprime: true }));
+
+// --- repeatability test iteration count; saved on change ---
+const repIterEl = document.getElementById('rep-iter');
+fetch('/api/repeatability').then(r => r.json()).then(s => {
+  if (s.iterations != null) repIterEl.value = s.iterations;
+}).catch(() => {});
+repIterEl.addEventListener('change', () => {
+  const v = Number(repIterEl.value);
+  if (!Number.isInteger(v) || v < 1) return;
+  fetch('/api/repeatability', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ iterations: v }),
+  }).catch(() => {});
+});
 </script>
 </body>
 </html>

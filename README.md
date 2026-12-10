@@ -101,6 +101,15 @@ a browser and relays it to an Arduino over USB serial.
   "maxa": {"DET_AZ": 30}}`. Each filled field becomes a `MAXV <motor>
   <value>` or `MAXA <motor> <value>` serial command; the firmware replies
   `SUCCESS <cmd>` then `OK`, or `ERROR <msg>`.
+- Repeatability test: the "Repeatability test" button on the controls page
+  sends the detector to random rays of `test/grating/test_grating.csv`
+  (never the one it is on; the first move assumes it starts at 0.00),
+  waits 1 s, captures, and logs the largest blob, for the iteration count
+  set on `/configure`. The browser computes each ray's detector position
+  from the grating's current polar/fan (fan ±90 tests the azimuth axis);
+  the server runs the loop in a background thread and writes
+  `images/<day>/repeatability-<time>.csv`. Manual moves get 409 during a
+  run. Details: `docs/repeatability-test.md`.
 - Designed to extend to 4 motors later: add more fields to the request and
   more command strings
 
