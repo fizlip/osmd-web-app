@@ -4,7 +4,7 @@
 
 Measure how repeatably the detector returns to the same grating ray. A
 "Repeatability test" button on the controls page sends the detector to a
-random ray from `test/grating/test_grating.csv`, waits 1 s, captures a frame,
+random ray from `test/grating/test_grating.csv`, waits 2 s, captures a frame,
 records the largest blob's position, then jumps to another random ray
 (never the one it is on), for N iterations set on the configure page.
 
@@ -15,7 +15,7 @@ records the largest blob's position, then jumps to another random ray
 | Where the loop runs | Server, in a background thread (survives the tablet sleeping / tab closing) |
 | Target positions | Computed in the browser from the grating's current polar/fan and sent with the start request |
 | Blob | Largest blob; if none is detected, log empty cells and continue |
-| Settle time | Fixed 1 s after each move's OK |
+| Settle time | Fixed 2 s after each move's OK |
 | Start position | Assumed to be offset 0.00; the first target excludes that index |
 | Iteration count | Set on the configure page, stored server-side |
 
@@ -43,7 +43,7 @@ Rays at ≥90° are dropped, as in `buildRays`.
 ### Settings
 
 ```python
-REPEATABILITY = {"iterations": 20, "settle_s": 1.0}
+REPEATABILITY = {"iterations": 20, "settle_s": 2.0}
 ```
 
 - `GET /api/repeatability` -> `{"iterations", "settle_s", "status": {...}}`

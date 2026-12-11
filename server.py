@@ -676,7 +676,7 @@ def capture(manager, camera):
 
 # repeatability test (docs/repeatability-test.md); iterations is editable
 # via POST /api/repeatability and the /configure page
-REPEATABILITY = {"iterations": 20, "settle_s": 1.0}
+REPEATABILITY = {"iterations": 20, "settle_s": 2.0}
 
 
 class RepeatabilityRun:

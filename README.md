@@ -104,7 +104,7 @@ a browser and relays it to an Arduino over USB serial.
 - Repeatability test: the "Repeatability test" button on the controls page
   sends the detector to random rays of `test/grating/test_grating.csv`
   (never the one it is on; the first move assumes it starts at 0.00),
-  waits 1 s, captures, and logs the largest blob, for the iteration count
+  waits 2 s, captures, and logs the largest blob, for the iteration count
   set on `/configure`. The browser computes each ray's detector position
   from the grating's current polar/fan (fan ±90 tests the azimuth axis);
   the server runs the loop in a background thread and writes
