@@ -14,7 +14,10 @@
         background: #f7f9fc; border-top: 1px solid #dce2ed;
         color: #354159; font-size: .85rem;
       }
-      @media (min-width: 1024px) { #serial { left: 9.5rem; } }
+      @media (min-width: 1024px) {
+        #serial.with-sidebar { left: var(--sidebar-w, 9.5rem); }
+        #serial.with-commands { right: var(--commands-w, 12.5rem); }
+      }
       #serial .bar { display: flex; align-items: center; gap: .5rem; padding: .3rem 1rem; }
       #serial .bar button {
         font: inherit; font-size: .8rem; padding: .1rem .8rem;
@@ -23,13 +26,14 @@
       }
       #serial .bar button.on { background: #4172ff; color: #fff; box-shadow: none; }
       #serial .bar .spacer { flex: 1; }
+      #serial [hidden] { display: none !important; }
       #serialStatus { color: #98a3b8; font-size: .75rem; }
       #collapse {
         box-shadow: none !important; color: #354159 !important;
         padding: .1rem .5rem !important; font-size: .9rem !important;
       }
       #serial.collapsed #collapse { transform: rotate(180deg); }
-      #serial.collapsed pre, #serial.collapsed #charts { display: none; }
+      #serial.collapsed > :not(.bar):not(style) { display: none; }
       #serial pre {
         height: min(16vh, 8rem); overflow: auto; margin: 0; padding: 0 1rem .5rem;
         white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 monospace;
@@ -50,8 +54,6 @@
       @media (max-width: 700px) { #charts { grid-template-columns: 1fr 1fr; } }
     </style>
     <div class="bar">
-      <button type="button" data-tab="log">Serial</button>
-      <button type="button" data-tab="charts">Charts</button>
       <span class="spacer"></span>
       <span id="serialStatus"></span>
       <button type="button" id="collapse" aria-label="Collapse monitor">▾</button>
@@ -64,12 +66,33 @@
         <canvas></canvas>
       </div>`).join('') +
     `</div>`;
+  if (document.getElementById('sidebar')) monitor.classList.add('with-sidebar');
+  if (document.getElementById('commands')) monitor.classList.add('with-commands');
   document.body.append(monitor);
   const status = monitor.querySelector('#serialStatus');
   const log = monitor.querySelector('#serialLog');
   const charts = monitor.querySelector('#charts');
-  const tabs = monitor.querySelectorAll('.bar button[data-tab]');
   const collapseBtn = monitor.querySelector('#collapse');
+
+  // tabs: Serial + Charts built in; a page adds more by marking elements
+  // data-monitor-tab="Label" — they move into the monitor as extra panels
+  const panels = [{name: 'log', label: 'Serial', el: log},
+                  {name: 'motors', label: 'Motors', el: charts}];
+  for (const el of document.querySelectorAll('[data-monitor-tab]')) {
+    panels.push({name: el.dataset.monitorTab, label: el.dataset.monitorTab,
+                 el});
+    monitor.append(el);
+  }
+  const bar = monitor.querySelector('.bar');
+  for (const p of panels) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.tab = p.name;
+    b.textContent = p.label;
+    b.onclick = () => setTab(p.name);
+    bar.querySelector('.spacer').before(b);
+  }
+  const tabs = monitor.querySelectorAll('.bar button[data-tab]');
 
   let tab = 'log', collapsed = false;
   try {
@@ -80,11 +103,12 @@
     document.body.style.paddingBottom = `${monitor.offsetHeight + 48}px`;
   }
   function setTab(t) {
+    if (t === 'charts') t = 'motors';  // tab renamed; upgrade saved state
+    if (!panels.some(p => p.name === t)) t = 'log';
     tab = t;
     try { localStorage.serialTab = t; } catch {}
     for (const b of tabs) b.classList.toggle('on', b.dataset.tab === t);
-    log.hidden = t !== 'log';
-    charts.hidden = t !== 'charts';
+    for (const p of panels) p.el.hidden = p.name !== t;
     layout();
   }
   function setCollapsed(c) {
@@ -161,7 +185,7 @@
             log.textContent = text;
             if (follow) log.scrollTop = log.scrollHeight;
           }
-        } else {
+        } else if (tab === 'motors') {
           const response = await fetch(`/api/telemetry?since=${lastT}`, {cache: 'no-store'});
           if (!response.ok) throw new Error();
           const {now, motors} = await response.json();
@@ -171,7 +195,7 @@
             while (arr.length && arr[0][0] < now - WINDOW_S) arr.shift();
           }
           draw(now);
-        }
+        }  // other tabs are page-owned panels that poll for themselves
       }
     } catch {
       status.textContent = 'Monitor offline';

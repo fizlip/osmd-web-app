@@ -30,7 +30,8 @@ a browser and relays it to an Arduino over USB serial.
   and drag it; the inputs, Sweep, Zero and Send act only on the selected
   component. On desktop, sidebar checkboxes ("Inner ring", "Outer ring",
   "Grating") hide a component, which also excludes it from selection and
-  Send
+  Send. The component tree appears in the left sidebar of every page and
+  its checked state persists across pages via localStorage
 - Grating: a visual-only component for the grating test — a plane at the
   center emitting `count` rays symmetric about its normal, `spacing`
   degrees apart, out to the sphere surface. Polar tilts the plane about

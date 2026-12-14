@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>OSMD Testbench &middot; configure</title>
+<link rel="stylesheet" href="/libs/layout.css">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -39,36 +40,9 @@
   #status { min-height: 1.2em; font-size: .85rem; color: #888; white-space: pre-wrap; }
   #status.err { color: #c00; }
   .note { font-size: .8rem; color: #888; max-width: 22rem; text-align: center; }
-  nav {
-    position: fixed; top: 0; left: 0;
-    display: flex; gap: 1rem; padding: .7rem 1rem;
-    font-size: .85rem; background: #fff;
-  }
-  nav a { color: #888; text-decoration: none; }
-  nav a.here { color: #000; font-weight: 600; }
-  nav a.title {
-    font-weight: 600;
-    color: #4172ff;
-  }
-  #sidebar { display: none; }
-  @media (min-width: 1024px) {
-    #sidebar {
-      display: block; position: fixed;
-      top: 3rem; left: 0; bottom: 0; width: 9.5rem;
-      padding: .5rem 1rem; font-size: .85rem;
-      background: #fff; border-right: 1px solid #eee;
-      overflow-y: auto;
-    }
-    body { padding-left: 10.5rem; }
-    #sidebar summary { font-weight: 600; padding: .3rem 0; cursor: pointer; }
-    #sidebar details a, #sidebar .ph {
-      display: block; padding: .25rem 0 .25rem 1.2rem;
-      color: #888; text-decoration: none;
-    }
-    #sidebar details a.here { color: #000; font-weight: 600; }
-    #sidebar .ph { color: #bbb; }
-  }
 </style>
+<script defer src="/libs/sidebar.js"></script>
+<script defer src="/libs/sensor.js"></script>
 <script defer src="/libs/serial.js"></script>
 </head>
 <body>
@@ -84,10 +58,12 @@
 <aside id="sidebar">
   <details open>
     <summary>Components</summary>
-    <a href="/">controls</a>
-    <a href="/camera">camera</a>
-    <a href="/configure" class="here">configure</a>
-    <a href="/logs">logs</a>
+    <label><input type="checkbox" data-comp="detector" checked>
+      <span class="swatch" style="background:#4172ff"></span>Inner ring</label>
+    <label><input type="checkbox" data-comp="light" checked>
+      <span class="swatch" style="background:#ff8a00"></span>Outer ring</label>
+    <label><input type="checkbox" data-comp="grating">
+      <span class="swatch" style="background:#2ec949"></span>Grating</label>
   </details>
   <details>
     <summary>Scripts</summary>

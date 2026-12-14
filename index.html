@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Ring Rotator</title>
+<link rel="stylesheet" href="/libs/layout.css">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -15,8 +16,9 @@
     gap: 1.25rem; padding: 1rem;
     -webkit-user-select: none; user-select: none;
   }
-  #sphere { touch-action: none; cursor: grab; }
-  #sphere.dragging { cursor: grabbing; }
+  /* the scene view fills the region between the sidebars and the monitor */
+  #scene { position: fixed; top: 0; left: 0; touch-action: none; cursor: grab; }
+  #scene.dragging { cursor: grabbing; }
   #readout { font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }
   .buttons { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; align-items: center; }
   .buttons .lbl { font-size: .85rem; color: #888; width: 4rem; text-align: right; }
@@ -42,44 +44,31 @@
   }
   #status { min-height: 1.2em; font-size: .85rem; color: #888; }
   #status.err { color: #c00; }
+  /* steps/encoder readout: overlaid at the top left of the scene view */
   #telemetry {
+    position: fixed; top: 3rem; left: .75rem; z-index: 1;
+    padding: .3rem .6rem;
+    background: rgba(255, 255, 255, .75); border-radius: 8px;
     font-size: .85rem; color: #888;
     font-variant-numeric: tabular-nums;
-    display: flex; flex-wrap: wrap; justify-content: center;
+    display: flex; flex-wrap: wrap;
     gap: .15rem 1.5rem;
   }
   #telemetry .trow { display: flex; gap: .5rem; align-items: baseline; white-space: nowrap; }
   #telemetry .motor { font-weight: 600; color: #000; }
   #telemetry b { font-weight: 400; color: #000; }
-  nav {
-    position: fixed; top: 0; left: 0;
-    display: flex; gap: 1rem; padding: .7rem 1rem;
-    font-size: .85rem; background: #fff;
-  }
-  nav a { color: #888; text-decoration: none; }
-  nav a.here { color: #000; font-weight: 600; }
-  nav a.title {
-    font-weight: 600;
-    color: #4172ff;
-  }
-  #sidebar { display: none; }
+  /* keep controls above the fixed scene */
+  #commands > * { position: relative; }
   @media (min-width: 1024px) {
-    #sidebar {
-      display: block; position: fixed;
-      top: 3rem; left: 0; bottom: 0; width: 9.5rem;
-      padding: .5rem 1rem; font-size: .85rem;
-      background: #fff; border-right: 1px solid #eee;
-      overflow-y: auto;
-    }
-    body { padding-left: 10.5rem; }
-    #sidebar summary { font-weight: 600; padding: .3rem 0; cursor: pointer; }
-    #sidebar .ph { display: block; padding: .25rem 0 .25rem 1.2rem; color: #bbb; }
-    #sidebar details label {
-      display: flex; align-items: center; gap: .4rem;
-      padding: .25rem 0 .25rem 1.2rem; color: #444; cursor: pointer;
-    }
+    #commands .buttons { justify-content: flex-start; gap: .4rem; }
+    #commands .buttons .lbl { width: auto; text-align: left; }
+    #commands .angle { width: 4.5rem; font-size: .85rem; }
+    #commands .buttons button { font-size: .85rem; padding: .3rem .7rem; }
+    #commands #send, #commands #zero { font-size: .95rem; }
+    #commands #readout { font-size: .95rem; }
+    #telemetry { left: calc(var(--sidebar-w) + .75rem); }
   }
-  .swatch, #readout .dot {
+  #readout .dot {
     display: inline-block; width: .6rem; height: .6rem; border-radius: 50%;
   }
   #readout .dot { margin-right: .5rem; vertical-align: middle; }
@@ -95,6 +84,8 @@
   #rayTable tbody tr { cursor: pointer; }
   #rayTable tbody tr:hover td { background: #f2f2f2; }
 </style>
+<script defer src="/libs/sidebar.js"></script>
+<script defer src="/libs/sensor.js"></script>
 <script defer src="/libs/serial.js"></script>
 </head>
 <body>
@@ -124,7 +115,9 @@
   </details>
 </aside>
 
-<canvas id="sphere"></canvas>
+<canvas id="scene"></canvas>
+
+<aside id="commands">
 <div id="readout"><span class="dot" id="selDot"></span><span id="readoutText"></span></div>
 
 <div class="buttons">
@@ -168,6 +161,7 @@
 </div>
 
 <div id="status"></div>
+</aside>
 
 <!-- steps / encoder per motor, then steps-enc delta -->
 <div id="telemetry">
@@ -189,7 +183,7 @@
 import * as THREE from './libs/three.module.min.js';
 import { OrbitControls } from './libs/OrbitControls.js';
 
-const canvas = document.getElementById('sphere');
+const canvas = document.getElementById('scene');
 const readoutText = document.getElementById('readoutText');
 const selDot = document.getElementById('selDot');
 const statusEl = document.getElementById('status');
@@ -656,15 +650,19 @@ controls.minDistance = 1.6;
 controls.maxDistance = 6;
 
 const sidebar = document.getElementById('sidebar');
+const commands = document.getElementById('commands');
 function resize() {
   const sw = getComputedStyle(sidebar).display === 'none'
     ? 0 : sidebar.offsetWidth;
+  const cw = getComputedStyle(commands).position === 'fixed'
+    ? commands.offsetWidth : 0;
   const monitorHeight = document.getElementById('serial')?.offsetHeight || 0;
-  const size = Math.min((window.innerWidth - sw) * 0.85,
-                        (window.innerHeight - monitorHeight) * 0.55);
+  const w = window.innerWidth - sw - cw;
+  const h = window.innerHeight - monitorHeight;
   renderer.setPixelRatio(window.devicePixelRatio || 1);
-  renderer.setSize(size, size);
-  camera.aspect = 1;
+  renderer.setSize(w, h);
+  canvas.style.left = sw + 'px';
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
@@ -924,6 +922,9 @@ function tick() {
   controls.update();
   renderer.render(scene, camera);
 }
+// apply the component tree's saved state (libs/sidebar.js restored .checked)
+document.querySelectorAll('#sidebar input[data-comp]').forEach(cb =>
+  setShown(comps[cb.dataset.comp], cb.checked));
 resize();
 syncVisuals();
 tick();
