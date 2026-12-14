@@ -2,6 +2,7 @@ import csv
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -13,15 +14,45 @@ import server
 
 
 class SerialLogTest(unittest.TestCase):
+    def setUp(self):
+        # pretend the reader thread already opened the port; park its read()
+        self.ser = Mock(is_open=True, in_waiting=0)
+        self.ser.read = lambda n: time.sleep(0.25) or b""
+        self.manager = server.SerialManager("x", 0)
+        self.manager._ser = self.ser
+
+    def _reply_later(self, *lines):
+        def feed():
+            for line in lines:
+                self.manager._dispatch_line(line)
+        threading.Timer(0.05, feed).start()
+
     def test_partial_reply_and_error(self):
-        manager = server.SerialManager("x", 0)
-        manager._ser = Mock(is_open=True, in_waiting=10)
-        manager._ser.read.side_effect = [b"DET_", b"POL OK\nERROR limit\n"]
-        ok, _ = manager.send(["DET_POL_ABS:1", "DET_AZ_ABS:2"])
+        self._reply_later("DET_POL OK", "ERROR limit")
+        ok, _ = self.manager.send(["DET_POL_ABS:1", "DET_AZ_ABS:2"])
         self.assertFalse(ok)
-        self.assertEqual([(e["direction"], e["text"]) for e in manager.serial_log()], [
-            ("TX", "DET_POL_ABS:1"), ("TX", "DET_AZ_ABS:2"),
-            ("RX", "DET_POL OK"), ("RX", "ERROR limit")])
+        self.assertEqual(
+            [(e["direction"], e["text"]) for e in self.manager.serial_log()
+             if e["direction"] in ("TX", "RX")],
+            [("TX", "DET_POL_ABS:1"), ("TX", "DET_AZ_ABS:2"),
+             ("RX", "DET_POL OK"), ("RX", "ERROR limit")])
+
+    def test_telemetry_goes_to_samples_not_replies(self):
+        self.manager._dispatch_line("DET_POL steps=48 enc=47")
+        self.manager._dispatch_line("LIGHT_AZ steps=-3 enc=-3")
+        self.manager._dispatch_line("DET_POL OK")
+        self.assertEqual(len(self.manager.telemetry()["DET_POL"]), 1)
+        self.assertEqual(self.manager.telemetry()["DET_POL"][0][1:], [48, 47])
+        self.assertEqual(self.manager.telemetry()["DET_AZ"], [])
+        self.assertEqual(self.manager._replies.get_nowait(), "DET_POL OK")
+        self.assertTrue(self.manager._replies.empty())
+
+    def test_send_waits_for_queued_ack(self):
+        self._reply_later("DET_AZ OK")
+        ok, text = self.manager.send("DET_AZ_ABS:-45", timeout=2)
+        self.assertTrue(ok)
+        self.assertEqual(text, "DET_AZ OK")
+        self.ser.write.assert_called_once_with(b"DET_AZ_ABS:-45\n")
 
 
 class FakePicam:

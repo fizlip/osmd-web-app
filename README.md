@@ -50,6 +50,15 @@ a browser and relays it to an Arduino over USB serial.
   `STEPS LIGHT_POL` and `STEPS LIGHT_AZ` and
   parses each reply's `<steps>,<enc_count>` tuple; the controls page
   shows them (with the steps-encoder delta) after every successful move
+- Serial monitor: every page has a collapsible panel at the bottom that
+  streams `GET /api/serial-log` (TX commands, RX replies, ERR problems).
+  Its Charts tab plots the firmware's streamed per-motor telemetry
+  (`<MOTOR> steps=N enc=N` lines, buffered server-side and served as
+  `GET /api/telemetry?since=<t>`) as rolling 60 s steps/encoder graphs
+- A background reader thread owns the serial read side so telemetry lines
+  arriving between commands are captured continuously; command replies are
+  routed to a queue that `send()` drains, and the port is reopened
+  automatically after a loss
 - Position logging: encoder counts are converted to degrees with
   steps-per-degree constants (`DET_POL` 80, `DET_AZ` 9.4 — tunable on
   `/configure` via `POST /api/position-scale`; counts are relative to

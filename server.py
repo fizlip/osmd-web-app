@@ -9,6 +9,8 @@ Serves a single-page UI plus a small JSON API:
                            detected bright blobs and their (x, y) drawn on
     GET  /api/health    -> {"connected": bool, "camera": bool}
     GET  /api/serial-log -> recent serial commands, replies and errors
+    GET  /api/telemetry  -> recent per-motor "steps=... enc=..." samples
+                            streamed by the firmware (rolling ~60 s)
     GET  /api/test-grating -> {"offsets": [...]} ray offsets from
                               test/grating/test_grating.csv
     POST /api/rotate    {"polar": 30, "azimuth": -45}
@@ -43,6 +45,7 @@ import html
 import io
 import json
 import math
+import queue
 import random
 import re
 import threading
@@ -109,8 +112,21 @@ def expected_ack(command: str) -> str:
     return head.removesuffix("_ABS") + " OK"
 
 
+MOTORS = ("DET_POL", "DET_AZ", "LIGHT_POL", "LIGHT_AZ")
+
+# Unsolicited per-motor status lines the firmware streams, e.g.
+# "DET_POL steps=48 enc=48" whenever that motor updates.
+TELEMETRY_RE = re.compile(
+    r"^(DET_POL|DET_AZ|LIGHT_POL|LIGHT_AZ)\s+steps=(-?\d+)\s+enc=(-?\d+)\s*$")
+
+
 class SerialManager:
-    """Owns the one serial connection; serializes access across requests."""
+    """Owns the one serial connection; serializes access across requests.
+
+    A daemon reader thread owns the port's read side so telemetry the
+    firmware streams between commands is captured continuously. Replies to
+    commands are routed to a queue that send() drains; telemetry lines go to
+    per-motor sample buffers."""
 
     def __init__(self, port: str, baud: int, simulate: bool = False):
         self.port = port
@@ -119,9 +135,15 @@ class SerialManager:
         self._ser = None
         self._lock = threading.Lock()
         self._last_commands = []  # most recent commands written (for logging)
-        self._traffic = deque(maxlen=200)
+        self._traffic = deque(maxlen=500)
         # The monitor must remain readable while send() waits for a motor.
         self._traffic_lock = threading.Lock()
+        # reply lines awaiting a send() call to claim them
+        self._replies = queue.Queue()
+        # telemetry samples per motor: (epoch_s, steps, enc)
+        self._telemetry = {m: deque(maxlen=3000) for m in MOTORS}
+        self._telemetry_lock = threading.Lock()
+        self._open_error = None  # last open failure already logged
         # per-axis motion state for backlash compensation:
         #   target       = last commanded ABS angle (None = unknown)
         #   last_dir     = direction the arm last physically traveled —
@@ -129,8 +151,10 @@ class SerialManager:
         #   last_cmd_dir = direction of the last commanded move
         self._motion = {m: {"target": None, "last_dir": None,
                             "last_cmd_dir": None}
-                        for m in ("DET_POL", "DET_AZ",
-                                  "LIGHT_POL", "LIGHT_AZ")}
+                        for m in MOTORS}
+        threading.Thread(target=(self._simulate_telemetry if simulate
+                                 else self._read_loop),
+                         daemon=True).start()
 
     def _log(self, direction, text):
         with self._traffic_lock:
@@ -141,18 +165,90 @@ class SerialManager:
         with self._traffic_lock:
             return list(self._traffic)
 
+    def telemetry(self, since=0.0):
+        """{motor: [[t, steps, enc], ...]} with t > since."""
+        with self._telemetry_lock:
+            return {m: [list(p) for p in samples if p[0] > since]
+                    for m, samples in self._telemetry.items()}
+
     @property
     def connected(self) -> bool:
         return self.simulate or bool(self._ser and self._ser.is_open)
 
-    def _ensure_open(self):
-        if self.simulate or (self._ser and self._ser.is_open):
+    def _dispatch_line(self, line):
+        """Route one decoded serial line: telemetry to the sample buffers,
+        anything else to the reply queue. All lines reach the monitor."""
+        if not line:
             return
-        if serial is None:
-            raise RuntimeError("pyserial is not installed")
-        self._ser = serial.Serial(self.port, self.baud, timeout=0.25)
-        time.sleep(RESET_DELAY)          # let the Arduino finish rebooting
-        self._ser.reset_input_buffer()   # drop bootloader chatter
+        m = TELEMETRY_RE.match(line)
+        if m:
+            with self._telemetry_lock:
+                self._telemetry[m[1]].append(
+                    (time.time(), int(m[2]), int(m[3])))
+        else:
+            self._replies.put(line)
+        self._log("RX", line)
+
+    def _read_loop(self):
+        """Read side of the port: split into lines and dispatch each. Reopens
+        the port automatically after a loss (e.g. replugged USB)."""
+        buf = b""
+        while True:
+            ser = self._ser
+            if ser is None or not ser.is_open:
+                if serial is None:
+                    if self._open_error is None:
+                        self._log("ERR", "pyserial is not installed")
+                        self._open_error = "pyserial"
+                    time.sleep(5)
+                    continue
+                try:
+                    self._ser = ser = serial.Serial(
+                        self.port, self.baud, timeout=0.25)
+                    time.sleep(RESET_DELAY)  # let the Arduino finish rebooting
+                    ser.reset_input_buffer()  # drop bootloader chatter
+                    buf = b""
+                    self._open_error = None
+                    self._log("SYS", f"connected to {self.port}")
+                except Exception as exc:
+                    msg = f"cannot open {self.port}: {exc}"
+                    if msg != self._open_error:
+                        self._log("ERR", msg)
+                        self._open_error = msg
+                    time.sleep(1)
+                continue
+            try:
+                chunk = ser.read(ser.in_waiting or 1)
+            except Exception as exc:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                self._ser = None
+                self._log("ERR", f"serial error: {exc}")
+                continue
+            if not chunk:  # read timeout: flush a tail that lacks a newline
+                if buf:
+                    self._dispatch_line(
+                        buf.decode("utf-8", "replace").strip())
+                    buf = b""
+                continue
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                self._dispatch_line(raw.decode("utf-8", "replace").strip())
+
+    def _simulate_telemetry(self):
+        """Fake firmware streaming '<motor> steps=N enc=N' lines so the
+        charts and serial monitor can be exercised without hardware."""
+        base = dict(zip(MOTORS, (480, 475, 300, 650)))
+        while True:
+            t = time.time()
+            for i, motor in enumerate(MOTORS):
+                steps = base[motor] + round(8 * math.sin(t / 4 + i))
+                enc = steps + round(2 * math.sin(t / 1.5 + i)) - 1
+                self._dispatch_line(f"{motor} steps={steps} enc={enc}")
+            time.sleep(0.2)
 
     def send(self, commands, timeout: float = RESPONSE_TIMEOUT, acks=None,
              record=True):
@@ -180,54 +276,53 @@ class SerialManager:
                 for line in lines:
                     self._log("RX", line)
                 return True, "\n".join(lines)
-            try:
-                self._ensure_open()
-            except Exception as exc:
-                error = f"cannot open {self.port}: {exc}"
+
+            ser = self._ser
+            if ser is None or not ser.is_open:
+                # the reader thread may still be in its first open attempt
+                deadline = time.monotonic() + RESET_DELAY + 1
+                while (time.monotonic() < deadline
+                       and (self._ser is None or not self._ser.is_open)):
+                    time.sleep(0.1)
+                ser = self._ser
+            if ser is None or not ser.is_open:
+                error = (f"cannot open {self.port}: {self._open_error}"
+                         if self._open_error
+                         else f"cannot open {self.port}: not connected")
                 self._log("ERR", error)
                 return False, error
 
-            ser = self._ser
+            while True:  # drop replies left over from an earlier exchange
+                try:
+                    self._replies.get_nowait()
+                except queue.Empty:
+                    break
             try:
-                ser.reset_input_buffer()
                 for cmd in commands:
                     ser.write(cmd.encode("ascii") + b"\n")
                     self._log("TX", cmd)
                 ser.flush()
-
-                pending = set(acks)
-                buf = b""
-                lines = []
-                deadline = time.monotonic() + timeout
-                while pending and time.monotonic() < deadline:
-                    chunk = ser.read(ser.in_waiting or 1)
-                    if not chunk:
-                        continue
-                    buf += chunk
-                    while b"\n" in buf:
-                        raw, buf = buf.split(b"\n", 1)
-                        line = raw.decode("utf-8", "replace").strip()
-                        self._log("RX", line)
-                        lines.append(line)
-                        if line.startswith("ERROR"):
-                            return False, "\n".join(lines)
-                        pending.discard(line)
-                    tail = buf.strip()  # final ack may arrive without newline
-                    if tail in pending:
-                        lines.append(tail.decode("utf-8", "replace"))
-                        self._log("RX", lines[-1])
-                        pending.discard(tail)
-                        buf = b""
             except Exception as exc:
-                self._ser = None  # force reopen next time (e.g. replugged USB)
+                self._ser = None  # force reopen (e.g. replugged USB)
                 error = f"serial error: {exc}"
                 self._log("ERR", error)
                 return False, error
 
-            tail = buf.decode("utf-8", "replace").strip()
-            if tail:
-                self._log("RX", tail)
-                lines.append(tail)
+            pending = set(acks)
+            lines = []
+            deadline = time.monotonic() + timeout
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    line = self._replies.get(timeout=remaining)
+                except queue.Empty:
+                    break
+                lines.append(line)
+                if line.startswith("ERROR"):
+                    return False, "\n".join(lines)
+                pending.discard(line)
             if pending:
                 lines.append(f"[timed out after {timeout:.0f}s waiting for: "
                              f"{', '.join(sorted(pending))}]")
@@ -999,6 +1094,15 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/serial-log":
             self._send_json(200, {"entries": self.manager.serial_log(),
                                   "simulate": self.manager.simulate})
+        elif self.path.startswith("/api/telemetry"):
+            from urllib.parse import urlsplit, parse_qs
+            qs = parse_qs(urlsplit(self.path).query)
+            try:
+                since = float(qs["since"][0])
+            except (KeyError, ValueError):
+                since = 0.0
+            self._send_json(200, {"now": time.time(),
+                                  "motors": self.manager.telemetry(since)})
         elif self.path == "/api/health":
             self._send_json(200, {"connected": self.manager.connected,
                                   "camera": self.camera.available})

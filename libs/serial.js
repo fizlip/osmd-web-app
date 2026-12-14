@@ -1,46 +1,178 @@
 (() => {
-  const monitor = document.createElement('details');
+  const MOTORS = ['DET_POL', 'DET_AZ', 'LIGHT_POL', 'LIGHT_AZ'];
+  const WINDOW_S = 60;
+
+  const monitor = document.createElement('div');
   monitor.id = 'serial';
-  monitor.open = true;
   monitor.innerHTML = `
     <style>
       body {
         height: auto; min-height: 100vh; padding-block: 3rem;
       }
-      body:has(#serial[open]) { padding-bottom: calc(3rem + min(16vh, 8rem)); }
       #serial {
         position: fixed; inset: auto 0 0; z-index: 2;
         background: #f7f9fc; border-top: 1px solid #dce2ed;
         color: #354159; font-size: .85rem;
       }
       @media (min-width: 1024px) { #serial { left: 9.5rem; } }
-      #serial summary { cursor: pointer; padding: 0 1rem; line-height: 2rem; font-weight: 600; }
-      #serial span { float: right; font-weight: 400; }
+      #serial .bar { display: flex; align-items: center; gap: .5rem; padding: .3rem 1rem; }
+      #serial .bar button {
+        font: inherit; font-size: .8rem; padding: .1rem .8rem;
+        border: none; border-radius: 12px; cursor: pointer;
+        background: transparent; color: #888; box-shadow: 0 0 0 1px #d4dae6;
+      }
+      #serial .bar button.on { background: #4172ff; color: #fff; box-shadow: none; }
+      #serial .bar .spacer { flex: 1; }
+      #serialStatus { color: #98a3b8; font-size: .75rem; }
+      #collapse {
+        box-shadow: none !important; color: #354159 !important;
+        padding: .1rem .5rem !important; font-size: .9rem !important;
+      }
+      #serial.collapsed #collapse { transform: rotate(180deg); }
+      #serial.collapsed pre, #serial.collapsed #charts { display: none; }
       #serial pre {
         height: min(16vh, 8rem); overflow: auto; margin: 0; padding: 0 1rem .5rem;
         white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 monospace;
         -webkit-user-select: text; user-select: text;
       }
+      #charts {
+        display: grid; grid-template-columns: repeat(4, 1fr);
+        grid-auto-rows: 1fr; gap: .1rem .75rem;
+        height: min(16vh, 8rem); padding: 0 1rem .5rem;
+      }
+      #charts[hidden], #serial pre[hidden] { display: none !important; }
+      .chart { display: flex; flex-direction: column; min-width: 0; }
+      .chart .clabel { font-size: .7rem; font-weight: 600; }
+      .chart .clabel i { font-style: normal; font-weight: 400; }
+      .chart .clabel .s { color: #4172ff; }
+      .chart .clabel .e { color: #e8890c; }
+      .chart canvas { flex: 1 1 0; height: 0; min-height: 0; width: 100%; }
+      @media (max-width: 700px) { #charts { grid-template-columns: 1fr 1fr; } }
     </style>
-    <summary>Serial monitor <span></span></summary>
-    <pre tabindex="0" aria-label="Serial traffic"></pre>`;
+    <div class="bar">
+      <button type="button" data-tab="log">Serial</button>
+      <button type="button" data-tab="charts">Charts</button>
+      <span class="spacer"></span>
+      <span id="serialStatus"></span>
+      <button type="button" id="collapse" aria-label="Collapse monitor">▾</button>
+    </div>
+    <pre id="serialLog" tabindex="0" aria-label="Serial traffic"></pre>
+    <div id="charts" hidden>` +
+    MOTORS.map(m => `
+      <div class="chart" data-motor="${m}">
+        <div class="clabel">${m} <i class="s">— steps</i> <i class="e">— enc</i></div>
+        <canvas></canvas>
+      </div>`).join('') +
+    `</div>`;
   document.body.append(monitor);
-  const status = monitor.querySelector('span');
-  const log = monitor.querySelector('pre');
+  const status = monitor.querySelector('#serialStatus');
+  const log = monitor.querySelector('#serialLog');
+  const charts = monitor.querySelector('#charts');
+  const tabs = monitor.querySelectorAll('.bar button[data-tab]');
+  const collapseBtn = monitor.querySelector('#collapse');
+
+  let tab = 'log', collapsed = false;
+  try {
+    tab = localStorage.serialTab === 'charts' ? 'charts' : 'log';
+    collapsed = localStorage.serialCollapsed === '1';
+  } catch {}
+  function layout() {
+    document.body.style.paddingBottom = `${monitor.offsetHeight + 48}px`;
+  }
+  function setTab(t) {
+    tab = t;
+    try { localStorage.serialTab = t; } catch {}
+    for (const b of tabs) b.classList.toggle('on', b.dataset.tab === t);
+    log.hidden = t !== 'log';
+    charts.hidden = t !== 'charts';
+    layout();
+  }
+  function setCollapsed(c) {
+    collapsed = c;
+    try { localStorage.serialCollapsed = c ? '1' : '0'; } catch {}
+    monitor.classList.toggle('collapsed', c);
+    layout();
+  }
+  for (const b of tabs) b.onclick = () => setTab(b.dataset.tab);
+  collapseBtn.onclick = () => setCollapsed(!collapsed);
+  addEventListener('resize', layout);
+  setCollapsed(collapsed);
+  setTab(tab);
+
+  const hist = Object.fromEntries(MOTORS.map(m => [m, []]));
+  let lastT = 0;
+
+  function draw(now) {
+    const x0 = now - WINDOW_S;
+    for (const div of charts.children) {
+      const cv = div.querySelector('canvas');
+      const dpr = devicePixelRatio || 1;
+      const w = cv.clientWidth, h = cv.clientHeight;
+      if (!w || !h) continue;
+      if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+      const ctx = cv.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const pts = hist[div.dataset.motor];
+      let lo = Infinity, hi = -Infinity;
+      for (const p of pts) { lo = Math.min(lo, p[1], p[2]); hi = Math.max(hi, p[1], p[2]); }
+      if (!isFinite(lo)) { lo = 0; hi = 1; }
+      const pad = Math.max(2, (hi - lo) * 0.15);
+      lo -= pad; hi += pad;
+      const X = t => (t - x0) / WINDOW_S * w;
+      const Y = v => h - 14 - (v - lo) / (hi - lo) * (h - 14);
+      ctx.strokeStyle = '#e3e8f2';
+      ctx.fillStyle = '#98a3b8';
+      ctx.font = '9px sans-serif';
+      ctx.beginPath();
+      for (let i = 0; i <= 2; i++) {
+        const y = (h - 14) * i / 2;
+        ctx.moveTo(0, y); ctx.lineTo(w, y);
+        ctx.fillText(Math.round(hi - (hi - lo) * i / 2), 2, y + 9);
+      }
+      ctx.stroke();
+      const minLabel = String(Math.round(lo));
+      ctx.fillText('-60s', 6 + ctx.measureText(minLabel).width, h - 3);
+      ctx.textAlign = 'right';
+      ctx.fillText('now', w - 2, h - 3);
+      ctx.textAlign = 'left';
+      for (const [idx, color] of [[1, '#4172ff'], [2, '#e8890c']]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (const p of pts) ctx.lineTo(X(p[0]), Y(p[idx]));
+        ctx.stroke();
+      }
+    }
+  }
 
   async function refresh() {
     try {
-      if (!monitor.open || document.hidden) return;
-      const response = await fetch('/api/serial-log', {cache: 'no-store'});
-      if (!response.ok) throw new Error();
-      const {entries, simulate} = await response.json();
-      status.textContent = simulate ? 'Simulation' : '';
-      const text = entries.map(e => `${e.time}  ${e.direction.padEnd(3)}  ${e.text}`).join('\n')
-        || 'Waiting for serial traffic...';
-      if (text === log.textContent) return;
-      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 2;
-      log.textContent = text;
-      if (follow) log.scrollTop = log.scrollHeight;
+      if (!collapsed && !document.hidden) {
+        if (tab === 'log') {
+          const response = await fetch('/api/serial-log', {cache: 'no-store'});
+          if (!response.ok) throw new Error();
+          const {entries, simulate} = await response.json();
+          status.textContent = simulate ? 'Simulation' : '';
+          const text = entries.map(e => `${e.time}  ${e.direction.padEnd(3)}  ${e.text}`).join('\n')
+            || 'Waiting for serial traffic...';
+          if (text !== log.textContent) {
+            const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 2;
+            log.textContent = text;
+            if (follow) log.scrollTop = log.scrollHeight;
+          }
+        } else {
+          const response = await fetch(`/api/telemetry?since=${lastT}`, {cache: 'no-store'});
+          if (!response.ok) throw new Error();
+          const {now, motors} = await response.json();
+          for (const m of MOTORS) {
+            const arr = hist[m];
+            for (const p of motors[m] || []) { arr.push(p); lastT = Math.max(lastT, p[0]); }
+            while (arr.length && arr[0][0] < now - WINDOW_S) arr.shift();
+          }
+          draw(now);
+        }
+      }
     } catch {
       status.textContent = 'Monitor offline';
     } finally {

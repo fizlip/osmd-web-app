@@ -668,7 +668,8 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
-document.getElementById('serial')?.addEventListener('toggle', resize);
+const serialMonitor = document.getElementById('serial');
+if (serialMonitor) new ResizeObserver(resize).observe(serialMonitor);
 
 // --- buttons + send ---
 document.querySelectorAll('.buttons button[data-delta]').forEach(b =>
