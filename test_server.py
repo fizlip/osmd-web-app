@@ -7,9 +7,21 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import server
+
+
+class SerialLogTest(unittest.TestCase):
+    def test_partial_reply_and_error(self):
+        manager = server.SerialManager("x", 0)
+        manager._ser = Mock(is_open=True, in_waiting=10)
+        manager._ser.read.side_effect = [b"DET_", b"POL OK\nERROR limit\n"]
+        ok, _ = manager.send(["DET_POL_ABS:1", "DET_AZ_ABS:2"])
+        self.assertFalse(ok)
+        self.assertEqual([(e["direction"], e["text"]) for e in manager.serial_log()], [
+            ("TX", "DET_POL_ABS:1"), ("TX", "DET_AZ_ABS:2"),
+            ("RX", "DET_POL OK"), ("RX", "ERROR limit")])
 
 
 class FakePicam:

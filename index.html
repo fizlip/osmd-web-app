@@ -95,6 +95,7 @@
   #rayTable tbody tr { cursor: pointer; }
   #rayTable tbody tr:hover td { background: #f2f2f2; }
 </style>
+<script defer src="/libs/serial.js"></script>
 </head>
 <body>
 
@@ -658,14 +659,16 @@ const sidebar = document.getElementById('sidebar');
 function resize() {
   const sw = getComputedStyle(sidebar).display === 'none'
     ? 0 : sidebar.offsetWidth;
+  const monitorHeight = document.getElementById('serial')?.offsetHeight || 0;
   const size = Math.min((window.innerWidth - sw) * 0.85,
-                        window.innerHeight * 0.55);
+                        (window.innerHeight - monitorHeight) * 0.55);
   renderer.setPixelRatio(window.devicePixelRatio || 1);
   renderer.setSize(size, size);
   camera.aspect = 1;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
+document.getElementById('serial')?.addEventListener('toggle', resize);
 
 // --- buttons + send ---
 document.querySelectorAll('.buttons button[data-delta]').forEach(b =>

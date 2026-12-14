@@ -8,6 +8,7 @@ Serves a single-page UI plus a small JSON API:
     GET  /api/stream    -> MJPEG stream (multipart/x-mixed-replace) with
                            detected bright blobs and their (x, y) drawn on
     GET  /api/health    -> {"connected": bool, "camera": bool}
+    GET  /api/serial-log -> recent serial commands, replies and errors
     GET  /api/test-grating -> {"offsets": [...]} ray offsets from
                               test/grating/test_grating.csv
     POST /api/rotate    {"polar": 30, "azimuth": -45}
@@ -46,6 +47,7 @@ import random
 import re
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -117,6 +119,9 @@ class SerialManager:
         self._ser = None
         self._lock = threading.Lock()
         self._last_commands = []  # most recent commands written (for logging)
+        self._traffic = deque(maxlen=200)
+        # The monitor must remain readable while send() waits for a motor.
+        self._traffic_lock = threading.Lock()
         # per-axis motion state for backlash compensation:
         #   target       = last commanded ABS angle (None = unknown)
         #   last_dir     = direction the arm last physically traveled —
@@ -126,6 +131,15 @@ class SerialManager:
                             "last_cmd_dir": None}
                         for m in ("DET_POL", "DET_AZ",
                                   "LIGHT_POL", "LIGHT_AZ")}
+
+    def _log(self, direction, text):
+        with self._traffic_lock:
+            self._traffic.append({"time": datetime.now().strftime("%H:%M:%S"),
+                                  "direction": direction, "text": text})
+
+    def serial_log(self):
+        with self._traffic_lock:
+            return list(self._traffic)
 
     @property
     def connected(self) -> bool:
@@ -156,22 +170,29 @@ class SerialManager:
             if record:
                 self._last_commands = list(commands)
             if self.simulate:
+                for cmd in commands:
+                    self._log("TX", cmd)
                 time.sleep(0.2)
                 lines = [f"SIMULATED: {c}" for c in commands]
                 lines += ["480,475" if c.startswith("STEPS") else ""
                           for c in commands]
                 lines = [l for l in lines if l] + acks
+                for line in lines:
+                    self._log("RX", line)
                 return True, "\n".join(lines)
             try:
                 self._ensure_open()
             except Exception as exc:
-                return False, f"cannot open {self.port}: {exc}"
+                error = f"cannot open {self.port}: {exc}"
+                self._log("ERR", error)
+                return False, error
 
             ser = self._ser
             try:
                 ser.reset_input_buffer()
                 for cmd in commands:
                     ser.write(cmd.encode("ascii") + b"\n")
+                    self._log("TX", cmd)
                 ser.flush()
 
                 pending = set(acks)
@@ -186,6 +207,7 @@ class SerialManager:
                     while b"\n" in buf:
                         raw, buf = buf.split(b"\n", 1)
                         line = raw.decode("utf-8", "replace").strip()
+                        self._log("RX", line)
                         lines.append(line)
                         if line.startswith("ERROR"):
                             return False, "\n".join(lines)
@@ -193,18 +215,23 @@ class SerialManager:
                     tail = buf.strip()  # final ack may arrive without newline
                     if tail in pending:
                         lines.append(tail.decode("utf-8", "replace"))
+                        self._log("RX", lines[-1])
                         pending.discard(tail)
                         buf = b""
             except Exception as exc:
                 self._ser = None  # force reopen next time (e.g. replugged USB)
-                return False, f"serial error: {exc}"
+                error = f"serial error: {exc}"
+                self._log("ERR", error)
+                return False, error
 
             tail = buf.decode("utf-8", "replace").strip()
             if tail:
+                self._log("RX", tail)
                 lines.append(tail)
             if pending:
                 lines.append(f"[timed out after {timeout:.0f}s waiting for: "
                              f"{', '.join(sorted(pending))}]")
+                self._log("ERR", lines[-1])
                 return False, "\n".join(lines)
             return True, "\n".join(lines)
 
@@ -969,6 +996,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_stream()
         elif self.path == "/api/test-grating":
             self._test_grating()
+        elif self.path == "/api/serial-log":
+            self._send_json(200, {"entries": self.manager.serial_log(),
+                                  "simulate": self.manager.simulate})
         elif self.path == "/api/health":
             self._send_json(200, {"connected": self.manager.connected,
                                   "camera": self.camera.available})
