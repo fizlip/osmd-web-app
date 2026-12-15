@@ -20,6 +20,8 @@ Serves a single-page UI plus a small JSON API:
                          alias for "polar". "light_polar"/"light_azimuth"
                          drive the light source the same way
                          (LIGHT_POL_ABS / LIGHT_AZ_ABS).
+    POST /api/pulse     {"motor": "DET_POL", "steps": -1}
+                         -> sends "PULSE <motor> <steps>" (raw step jog)
     POST /api/configure {"maxv": {"DET_POL": 600}, "maxa": {"DET_AZ": 30}}
                          -> sends "MAXV <motor> <v>" / "MAXA <motor> <v>"
                          per entry (DET_POL/DET_AZ/LIGHT_POL/LIGHT_AZ); each ends with a bare "OK" after its
@@ -87,7 +89,8 @@ TEST_GRATING_CSV = (Path(__file__).with_name("test") / "grating"
                     / "test_grating.csv")
 # steps (and encoder counts) per degree, per motor — counts are relative to
 # power-on. Editable live via POST /api/position-scale and the /configure page
-STEPS_PER_DEG = {"DET_POL": 80.0, "DET_AZ": 9.4}
+STEPS_PER_DEG = {"DET_POL": 80.0, "DET_AZ": 9.4,
+                 "LIGHT_POL": 80.0, "LIGHT_AZ": 80.0}
 
 # Unidirectional-approach backlash compensation (docs/backlash-compensation.md).
 # approach_dir: direction every final approach segment travels (+1 approaches
@@ -1267,6 +1270,8 @@ class Handler(BaseHTTPRequestHandler):
             self._capture()
         elif self.path == "/api/rotate":
             self._rotate(data)
+        elif self.path == "/api/pulse":
+            self._pulse(data)
         elif self.path == "/api/configure":
             self._configure(data)
         elif self.path == "/api/blob-settings":
@@ -1319,6 +1324,26 @@ class Handler(BaseHTTPRequestHandler):
                                           "'light_azimuth'"})
             return
         ok, text = move(self.manager, self.camera, angles)
+        self._send_json(200, {"ok": ok, "response": text})
+
+    def _pulse(self, data):
+        """Raw step jog: {"motor": "DET_POL", "steps": -1}
+        -> sends 'PULSE DET_POL -1', which ends with a bare 'OK'."""
+        if self.run is not None and self.run.running:
+            self._send_json(409, {"error": "repeatability test running"})
+            return
+        try:
+            motor = data.get("motor")
+            steps = data.get("steps")
+            if (motor not in MOTORS or isinstance(steps, bool)
+                    or not isinstance(steps, int) or steps == 0):
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            self._send_json(400, {"error": "expected 'motor' (one of "
+                                  + ", ".join(MOTORS) + ") and a non-zero "
+                                  "integer 'steps'"})
+            return
+        ok, text = self.manager.send(f"PULSE {motor} {steps}", acks=["OK"])
         self._send_json(200, {"ok": ok, "response": text})
 
     def _configure(self, data):
@@ -1417,7 +1442,7 @@ class Handler(BaseHTTPRequestHandler):
                 updates[motor] = float(v)
         except (ValueError, TypeError, AttributeError):
             self._send_json(400, {"error": "expected positive numbers for "
-                                          "DET_POL and/or DET_AZ"})
+                                          + " and/or ".join(MOTORS)})
             return
         if not updates:
             self._send_json(400, {"error": "expected motor scale values"})

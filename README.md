@@ -105,6 +105,14 @@ a browser and relays it to an Arduino over USB serial.
   `images/<YYYY-MM-DD>/<HH-MM-SS-ms>.jpg` via `POST /api/capture`.
   Without OpenCV installed the stream still works, just without the overlay.
   Tests: `python3 -m unittest test_blob_detector`
+- Pulse jog: the arrow pad at the bottom right of the scene view jogs the
+  selected ring's motors one step per click via `POST /api/pulse` with
+  `{"motor": "DET_POL", "steps": 1}` — up/down move `POL` ±1, left/right
+  move `AZ` ±1, and the motor prefix follows the selected ring (`DET_*`
+  inner, `LIGHT_*` outer). Each becomes a `PULSE <motor> <steps>` serial
+  command ending with a bare `OK`. The scene's readouts advance by
+  `steps / steps-per-degree` (the scale configured on `/configure`,
+  fetched again whenever the window regains focus).
 - Motor limits: the "Motor limits" block in the controls page's right
   sidebar sets max speed and max acceleration for the selected ring —
   `DET_POL`/`DET_AZ` for the inner ring, `LIGHT_POL`/`LIGHT_AZ` for the

@@ -569,7 +569,7 @@ function syncComp(c) {
 }
 
 function setInput(el, v) {
-  if (document.activeElement !== el) el.value = +v.toFixed(1);
+  if (document.activeElement !== el) el.value = +v.toFixed(2);
 }
 
 function syncVisuals() {
@@ -591,10 +591,11 @@ function syncVisuals() {
       `<td>${h.polar.toFixed(1)}°</td><td>${h.azimuth.toFixed(1)}°</td></tr>`
     ).join('');
   }
-  document.getElementById('pos-det-pol').textContent = Math.round(comps.detector.polar) + '°';
-  document.getElementById('pos-det-az').textContent = Math.round(comps.detector.azimuth) + '°';
-  document.getElementById('pos-light-pol').textContent = Math.round(comps.light.polar) + '°';
-  document.getElementById('pos-light-az').textContent = Math.round(comps.light.azimuth) + '°';
+  const deg = v => +v.toFixed(2) + '°';
+  document.getElementById('pos-det-pol').textContent = deg(comps.detector.polar);
+  document.getElementById('pos-det-az').textContent = deg(comps.detector.azimuth);
+  document.getElementById('pos-light-pol').textContent = deg(comps.light.polar);
+  document.getElementById('pos-light-az').textContent = deg(comps.light.azimuth);
 }
 
 // inputs/buttons only make sense while the selected component is shown;
@@ -606,6 +607,8 @@ function updateControls() {
   // a repeatability run owns the detector: no manual moves meanwhile
   document.querySelectorAll('#sceneSend, .sweep')
     .forEach(el => el.disabled ||= repRunning());
+  document.querySelectorAll('#dpad button')
+    .forEach(el => el.disabled ||= sel.kind !== 'ring');
   showLimits();
   const g = sel.kind === 'grating';
   document.querySelectorAll('.ring-only').forEach(el => el.hidden = g);
@@ -856,14 +859,54 @@ document.querySelectorAll('.buttons button[data-delta]').forEach(b =>
 
 // 1-degree nudge pad: same as the ±45° steppers — moves the selected
 // component in the scene only; Send commits to the hardware
+// steps-per-degree from /configure, used to reflect pulse jogs in the
+// scene; re-fetched whenever the window regains focus
+let stepsPerDeg = {};
+function refreshStepsPerDeg() {
+  fetch('/api/position-scale').then(r => r.json())
+    .then(s => { stepsPerDeg = s; }).catch(() => {});
+}
+refreshStepsPerDeg();
+addEventListener('focus', refreshStepsPerDeg);
+
+// d-pad: one raw step per click — PULSE <motor> <steps>; the grating
+// has no motor, so the pad is disabled while it is selected
 document.querySelectorAll('#dpad button[data-dir]').forEach(b =>
   b.addEventListener('click', () => {
-    const lat = sel.kind === 'grating' ? 'roll' : 'azimuth';
+    if (sel.kind !== 'ring' || !sel.shown) return;
     const axis = { up: 'polar', down: 'polar',
-                   left: lat, right: lat }[b.dataset.dir];
-    const d = { up: 1, down: -1, left: -1, right: 1 }[b.dataset.dir];
-    if (axis in sel) { sel[axis] = normalize(sel[axis] + d); syncVisuals(); }
+                   left: 'azimuth', right: 'azimuth' }[b.dataset.dir];
+    const steps = { up: 1, down: -1, left: -1, right: 1 }[b.dataset.dir];
+    const motor = (sel === comps.light ? 'LIGHT_' : 'DET_')
+      + (axis === 'polar' ? 'POL' : 'AZ');
+    if (stepsPerDeg[motor] > 0) {
+      sel[axis] = normalize(sel[axis] + steps / stepsPerDeg[motor]);
+      syncVisuals();
+    }
+    pulse(motor, steps);
   }));
+
+async function pulse(motor, steps) {
+  statusEl.textContent = `Sending: PULSE ${motor} ${steps}`;
+  statusEl.className = '';
+  try {
+    const r = await fetch('/api/pulse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ motor, steps }),
+    });
+    const j = await r.json();
+    if (j.error || !j.ok) {
+      statusEl.textContent = j.error || j.response || 'failed';
+      statusEl.className = 'err';
+      return;
+    }
+    statusEl.textContent = 'OK';
+  } catch {
+    statusEl.textContent = 'server unreachable';
+    statusEl.className = 'err';
+  }
+}
 
 // camera zoom buttons: dolly toward/away from the controls target,
 // clamped to OrbitControls' min/max distance

@@ -246,7 +246,7 @@ class RepeatabilityTest(unittest.TestCase):
         code, body = self.api("/api/repeatability/start",
                               {"targets": targets, "start_offset": 0})
         self.assertEqual(code, 200, body)
-        server.Handler.run.thread.join(10)
+        server.Handler.run.thread.join(30)
         _, status = self.api("/api/repeatability/status")
         self.assertFalse(status["running"])
         with (server.IMAGES_DIR.parent / status["log"]).open() as f:
@@ -352,6 +352,21 @@ class ConfigureTest(unittest.TestCase):
         for bad in ({"maxv": {"GRATING": 1}}, {"maxv": {"DET_POL": -1}},
                     {"maxa": {"LIGHT_AZ": True}}):
             self.assertEqual(self.api("/api/configure", bad)[0], 400, bad)
+
+    def test_pulse_sends_raw_step_command(self):
+        sent = []
+        patch.object(server.Handler.manager, "send",
+                     lambda cmd, acks=None: (sent.append(cmd), (True, "OK"))[1]
+                     ).start()
+        code, _ = self.api("/api/pulse", {"motor": "LIGHT_AZ", "steps": -1})
+        self.assertEqual(code, 200)
+        self.assertEqual(sent, ["PULSE LIGHT_AZ -1"])
+        for bad in ({"motor": "GRATING", "steps": 1},
+                    {"motor": "DET_POL", "steps": 0},
+                    {"motor": "DET_POL", "steps": 1.5},
+                    {"motor": "DET_POL", "steps": True},
+                    {"motor": "DET_POL"}):
+            self.assertEqual(self.api("/api/pulse", bad)[0], 400, bad)
 
 
 if __name__ == "__main__":

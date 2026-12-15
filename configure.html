@@ -73,6 +73,10 @@
       <td><input id="pol-scale" type="number" step="any" min="0.001"></td></tr>
   <tr><td class="motor">DET_AZ</td>
       <td><input id="az-scale" type="number" step="any" min="0.001"></td></tr>
+  <tr><td class="motor">LIGHT_POL</td>
+      <td><input id="lpol-scale" type="number" step="any" min="0.001"></td></tr>
+  <tr><td class="motor">LIGHT_AZ</td>
+      <td><input id="laz-scale" type="number" step="any" min="0.001"></td></tr>
 </table>
 <div class="note">used to convert STEPS counts into logged angles
 (counts are relative to power-on)</div>
@@ -112,7 +116,9 @@ controls page) — see docs/repeatability-test.md</div>
 <script>
 // --- steps-per-degree scale (position logging); saved on change ---
 const scaleEls = { DET_POL: document.getElementById('pol-scale'),
-                   DET_AZ: document.getElementById('az-scale') };
+                   DET_AZ: document.getElementById('az-scale'),
+                   LIGHT_POL: document.getElementById('lpol-scale'),
+                   LIGHT_AZ: document.getElementById('laz-scale') };
 fetch('/api/position-scale').then(r => r.json()).then(s => {
   for (const [m, el] of Object.entries(scaleEls))
     if (s[m] != null) el.value = s[m];
