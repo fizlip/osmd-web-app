@@ -11,11 +11,20 @@
         display: flex; gap: 1rem;
         height: min(16vh, 8rem); padding: 0 1rem .5rem;
       }
-      #sensorView canvas { flex: 1 1 0; min-width: 0; background: #fafafa; }
+      #sensorView canvas { flex: 1 1 0; min-width: 0;
+        background: var(--plot-canvas-bg, #fafafa); }
     </style>
     <canvas id="hist" width="512" height="140"></canvas>
     <canvas id="scatter" width="512" height="140"></canvas>`;
   document.body.append(panel);
+
+  const cssVar = n =>
+    getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const PLOT_FG = cssVar('--plot-fg') || '#888';
+  const PLOT_LINE = cssVar('--plot-line') || '#ccc';
+  const CH_R = cssVar('--ch-r') || '#d00';
+  const CH_G = cssVar('--ch-g') || '#0a0';
+  const CH_B = cssVar('--ch-b') || '#00d';
 
   const fmtExp = us =>
     us < 1000 ? us + ' \u00b5s' : (us / 1000).toFixed(2) + ' ms';
@@ -27,15 +36,15 @@
   function drawHist(d) {
     const W = hist.width, H = hist.height, AXIS = 16;  // bottom strip for ticks
     hctx.clearRect(0, 0, W, H);
-    hctx.fillStyle = '#888';
-    hctx.font = '10px system-ui';
+    hctx.fillStyle = PLOT_FG;
+    hctx.font = '10px Roboto, system-ui, sans-serif';
     const n = d.r.length, clip = n - 1;
     hctx.fillText(`raw ${d.pattern}, ${d.bit_depth}-bit (log counts)`, 4, 10);
-    hctx.fillStyle = '#d00';
+    hctx.fillStyle = CH_R;
     hctx.fillText(`clip ${clip}:  r=${d.r[clip]}  g=${d.g[clip]}  b=${d.b[clip]}`,
                   W - 200, 10);
     const max = Math.log10(1 + Math.max(...d.r, ...d.g, ...d.b));
-    for (const [key, color] of [['r', '#d00'], ['g', '#0a0'], ['b', '#00d']]) {
+    for (const [key, color] of [['r', CH_R], ['g', CH_G], ['b', CH_B]]) {
       const v = d[key];
       hctx.strokeStyle = color;
       hctx.beginPath();
@@ -47,7 +56,7 @@
       hctx.stroke();
     }
     // x axis: tick + label every quarter of the bin range
-    hctx.strokeStyle = '#ccc'; hctx.fillStyle = '#888';
+    hctx.strokeStyle = PLOT_LINE; hctx.fillStyle = PLOT_FG;
     hctx.beginPath();
     for (let t = 0; t <= 4; t++) {
       const bin = Math.round(t * clip / 4);
@@ -57,7 +66,7 @@
     }
     hctx.stroke();
     // dashed guide at the clip bin
-    hctx.strokeStyle = '#ccc';
+    hctx.strokeStyle = PLOT_LINE;
     hctx.setLineDash([3, 3]);
     hctx.beginPath();
     hctx.moveTo(W - 1, 12); hctx.lineTo(W - 1, H - AXIS);
@@ -78,11 +87,11 @@
     const xmax = points.length ? (1 << points[points.length-1].bit_depth) - 1
                                : 1023;
     sctx.clearRect(0, 0, W, H);
-    sctx.font = '10px system-ui';
-    sctx.fillStyle = '#888';
+    sctx.font = '10px Roboto, system-ui, sans-serif';
+    sctx.fillStyle = PLOT_FG;
     sctx.fillText('blob mean vs exposure (log x)', LEFT, 10);
     // frame + ticks: y = 0..xmax quarters, x = decades of us
-    sctx.strokeStyle = '#ccc'; sctx.beginPath();
+    sctx.strokeStyle = PLOT_LINE; sctx.beginPath();
     for (let t = 0; t <= 4; t++) {
       const y = TOP + ph - t * ph / 4;
       sctx.moveTo(LEFT - 3, y); sctx.lineTo(LEFT, y);
@@ -97,7 +106,7 @@
       const x = LEFT + (Math.log10(p.exposure_us) - LOG_MIN)
                      / LOG_SPAN * pw;
       if (x < LEFT || x > W) continue;
-      for (const [key, color] of [['r', '#d00'], ['g', '#0a0'], ['b', '#00d']]) {
+      for (const [key, color] of [['r', CH_R], ['g', CH_G], ['b', CH_B]]) {
         const y = TOP + ph - p[key] / xmax * ph;
         sctx.fillStyle = color;
         sctx.beginPath();

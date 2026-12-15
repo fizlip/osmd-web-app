@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark"><!-- remove data-theme="dark" to revert to light -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,21 +8,28 @@
 <style>
   * { box-sizing: border-box; }
   body {
-    margin: 0; min-height: 100vh; background: #fff; color: #000;
+    margin: 0; min-height: 100vh;
+    background: var(--page-bg); color: var(--ink);
     font-family: system-ui, -apple-system, sans-serif;
     display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 1rem; padding: 1rem;
   }
-  img { max-width: 100%; max-height: 75vh; background: #eee; border-radius: 12px; }
-  a, #status { font-size: .85rem; color: #888; text-decoration: none; }
+  img { max-width: 100%; max-height: 75vh; background: var(--control-bg); border-radius: 12px; }
+  a, #status { font-size: .85rem; color: var(--ink-3); text-decoration: none; }
   #status { min-height: 1.2em; }
   #controls {
     display: flex; flex-direction: column; gap: .4rem;
-    font-size: .85rem; color: #444;
+    font-size: .85rem; color: var(--ink-2);
   }
   #controls label { display: flex; align-items: center; gap: .6rem; }
   #controls input[type="range"] { width: 12rem; }
   #controls .val { width: 5.5rem; font-variant-numeric: tabular-nums; }
+  #controls input[type="number"], #controls button {
+    font: inherit; padding: .2rem .5rem;
+    background: var(--control-bg); color: var(--ink);
+    border: none; border-radius: 5px;
+    box-shadow: 0 0 0 1px var(--control-border);
+  }
   .hidden { display: none; }
   #controls.hidden { display: none; }  /* beats #controls' display:flex */
   #controls.disabled input[type="range"] { opacity: .35; }
@@ -30,14 +37,15 @@
   .btn-row { display: flex; align-items: center; }
   #capture, #calibrate, #images {
     font: inherit; font-size: .85rem; padding: 1rem 1rem; margin-top: .2rem;
-    background: #fff; border-radius: 20px; cursor: pointer;
-    box-shadow: 0 0 2px 3px #cbcbcb; border: none;
+    background: var(--control-bg); color: var(--ink);
+    border-radius: 20px; cursor: pointer;
+    box-shadow: 0 0 2px 3px var(--control-border); border: none;
   }
-  #calibrate, #images { padding: .5rem; box-shadow: none; border: 1px solid #cbcbcb; }
+  #calibrate, #images { padding: .5rem; box-shadow: none; border: 1px solid var(--control-border); }
   #capture { margin: 0 auto; }
   #calibrate svg, #capture svg, #images svg { display: block; }
-  #capture:hover, #calibrate:hover, #images:hover { background: #eee; }
-  #capture:active, #calibrate:active, #images:active { background: #dcdcdc; }
+  #capture:hover, #calibrate:hover, #images:hover { background: var(--hover-bg); }
+  #capture:active, #calibrate:active, #images:active { background: var(--control-active); }
   /* hist + scatter live in the monitor's Sensor tab (libs/sensor.js) */
   @media (min-width: 1024px) {
     #commands input[type="range"] { width: 8rem; }
@@ -51,11 +59,10 @@
 <body>
 
 <nav>
-  <a class="title">OSMD Testbench</a>
-  <a href="/">controls</a>
-  <a href="/camera" class="here">camera</a>
-  <a href="/configure">configure</a>
-  <a href="/logs">logs</a>
+  <a href="/">Controls</a>
+  <a href="/camera" class="here">Camera</a>
+  <a href="/configure">Configure</a>
+  <a href="/logs">Logs</a>
 </nav>
 
 <aside id="sidebar">

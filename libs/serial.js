@@ -11,25 +11,33 @@
       }
       #serial {
         position: fixed; inset: auto 0 0; z-index: 2;
-        background: #f7f9fc; border-top: 1px solid #dce2ed;
-        color: #354159; font-size: .85rem;
+        background: var(--monitor-bg, #f7f9fc);
+        border-top: 1px solid var(--monitor-border, #dce2ed);
+        color: var(--monitor-fg, #354159); font-size: .85rem;
       }
       @media (min-width: 1024px) {
         #serial.with-sidebar { left: var(--sidebar-w, 9.5rem); }
         #serial.with-commands { right: var(--commands-w, 12.5rem); }
       }
-      #serial .bar { display: flex; align-items: center; gap: .5rem; padding: .3rem 1rem; }
+      #serial .bar {
+        display: flex; align-items: center; gap: .5rem; padding: .3rem 1rem;
+        border-bottom: 1px solid var(--monitor-border, #dce2ed);
+      }
       #serial .bar button {
         font: inherit; font-size: .8rem; padding: .1rem .8rem;
         border: none; border-radius: 12px; cursor: pointer;
-        background: transparent; color: #888; box-shadow: 0 0 0 1px #d4dae6;
+        background: transparent; color: var(--monitor-fg-2, #888);
+        box-shadow: 0 0 0 1px var(--monitor-btn-border, #d4dae6);
       }
-      #serial .bar button.on { background: #4172ff; color: #fff; box-shadow: none; }
+      #serial .bar button.on {
+        background: var(--accent, #4172ff);
+        color: var(--accent-ink, #fff); box-shadow: none;
+      }
       #serial .bar .spacer { flex: 1; }
       #serial [hidden] { display: none !important; }
-      #serialStatus { color: #98a3b8; font-size: .75rem; }
+      #serialStatus { color: var(--monitor-fg-2, #98a3b8); font-size: .75rem; }
       #collapse {
-        box-shadow: none !important; color: #354159 !important;
+        box-shadow: none !important; color: var(--monitor-fg, #354159) !important;
         padding: .1rem .5rem !important; font-size: .9rem !important;
       }
       #serial.collapsed #collapse { transform: rotate(180deg); }
@@ -48,7 +56,7 @@
       .chart { display: flex; flex-direction: column; min-width: 0; }
       .chart .clabel { font-size: .7rem; font-weight: 600; }
       .chart .clabel i { font-style: normal; font-weight: 400; }
-      .chart .clabel .s { color: #4172ff; }
+      .chart .clabel .s { color: var(--accent, #4172ff); }
       .chart .clabel .e { color: #e8890c; }
       .chart canvas { flex: 1 1 0; height: 0; min-height: 0; width: 100%; }
       @media (max-width: 700px) { #charts { grid-template-columns: 1fr 1fr; } }
@@ -125,6 +133,10 @@
 
   const hist = Object.fromEntries(MOTORS.map(m => [m, []]));
   let lastT = 0;
+  const cssVar = n =>
+    getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const COL_GRID = cssVar('--chart-grid') || '#e3e8f2';
+  const COL_FG = cssVar('--monitor-fg-2') || '#98a3b8';
 
   function draw(now) {
     const x0 = now - WINDOW_S;
@@ -145,9 +157,9 @@
       lo -= pad; hi += pad;
       const X = t => (t - x0) / WINDOW_S * w;
       const Y = v => h - 14 - (v - lo) / (hi - lo) * (h - 14);
-      ctx.strokeStyle = '#e3e8f2';
-      ctx.fillStyle = '#98a3b8';
-      ctx.font = '9px sans-serif';
+      ctx.strokeStyle = COL_GRID;
+      ctx.fillStyle = COL_FG;
+      ctx.font = '9px Roboto, sans-serif';
       ctx.beginPath();
       for (let i = 0; i <= 2; i++) {
         const y = (h - 14) * i / 2;

@@ -105,12 +105,15 @@ a browser and relays it to an Arduino over USB serial.
   `images/<YYYY-MM-DD>/<HH-MM-SS-ms>.jpg` via `POST /api/capture`.
   Without OpenCV installed the stream still works, just without the overlay.
   Tests: `python3 -m unittest test_blob_detector`
-- Configure: `GET /configure` serves a page with max-velocity and
-  max-acceleration fields for `DET_POL` and `DET_AZ`, sent via
-  `POST /api/configure` with e.g. `{"maxv": {"DET_POL": 600},
-  "maxa": {"DET_AZ": 30}}`. Each filled field becomes a `MAXV <motor>
-  <value>` or `MAXA <motor> <value>` serial command; the firmware replies
-  `SUCCESS <cmd>` then `OK`, or `ERROR <msg>`.
+- Motor limits: the "Motor limits" block in the controls page's right
+  sidebar sets max speed and max acceleration for the selected ring —
+  `DET_POL`/`DET_AZ` for the inner ring, `LIGHT_POL`/`LIGHT_AZ` for the
+  outer ring — via `POST /api/configure` with e.g.
+  `{"maxv": {"LIGHT_POL": 600}, "maxa": {"DET_AZ": 30}}`. Each filled
+  field becomes a `MAXV <motor> <value>` or `MAXA <motor> <value>` serial
+  command; the firmware replies `SUCCESS <cmd>` then `OK`, or
+  `ERROR <msg>`. The firmware can't report limits back, so the last
+  values set per motor are remembered in the browser (`localStorage`).
 - Repeatability test: the "Repeatability test" button on the controls page
   sends the detector to random rays of `test/grating/test_grating.csv`
   (never the one it is on; the first move assumes it starts at 0.00),

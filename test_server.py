@@ -334,5 +334,25 @@ class RepeatabilityTest(unittest.TestCase):
         self.assertNotIn("STEPS", last_cmd)
 
 
+class ConfigureTest(unittest.TestCase):
+    setUp = RepeatabilityTest.setUp
+    api = RepeatabilityTest.api
+
+    def test_limits_for_all_four_motors(self):
+        sent = []
+        patch.object(server.Handler.manager, "send",
+                     lambda cmd, acks=None: (sent.append(cmd), (True, "OK"))[1]
+                     ).start()
+        code, _ = self.api("/api/configure", {
+            "maxv": {"LIGHT_POL": 600, "DET_AZ": 40},
+            "maxa": {"LIGHT_AZ": 30}})
+        self.assertEqual(code, 200)
+        self.assertEqual(sent, ["MAXV LIGHT_POL 600", "MAXV DET_AZ 40",
+                                "MAXA LIGHT_AZ 30"])
+        for bad in ({"maxv": {"GRATING": 1}}, {"maxv": {"DET_POL": -1}},
+                    {"maxa": {"LIGHT_AZ": True}}):
+            self.assertEqual(self.api("/api/configure", bad)[0], 400, bad)
+
+
 if __name__ == "__main__":
     unittest.main()

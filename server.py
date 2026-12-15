@@ -22,7 +22,7 @@ Serves a single-page UI plus a small JSON API:
                          (LIGHT_POL_ABS / LIGHT_AZ_ABS).
     POST /api/configure {"maxv": {"DET_POL": 600}, "maxa": {"DET_AZ": 30}}
                          -> sends "MAXV <motor> <v>" / "MAXA <motor> <v>"
-                         per entry; each ends with a bare "OK" after its
+                         per entry (DET_POL/DET_AZ/LIGHT_POL/LIGHT_AZ); each ends with a bare "OK" after its
                          "SUCCESS ..." line, or fails on "ERROR ...".
     GET/POST /api/repeatability {"iterations": 50}
                          -> repeatability test settings
@@ -1059,8 +1059,12 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # client disconnected
 
+    _LIB_MIME = {".js": "text/javascript", ".css": "text/css",
+                 ".ttf": "font/ttf", ".woff2": "font/woff2"}
+
     def _send_lib(self, name: str):
-        if "/" in name or ".." in name or not name.endswith((".js", ".css")):
+        mime = self._LIB_MIME.get(Path(name).suffix)
+        if "/" in name or ".." in name or mime is None:
             self._send_json(404, {"error": "not found"})
             return
         f = LIBS_DIR / name
@@ -1068,9 +1072,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
             return
         body = f.read_bytes()
-        mime = "text/css" if name.endswith(".css") else "text/javascript"
         self.send_response(200)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        ctype = mime + ("; charset=utf-8" if mime.startswith("text/") else "")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1325,7 +1329,7 @@ class Handler(BaseHTTPRequestHandler):
             commands = []
             for key, word in (("maxv", "MAXV"), ("maxa", "MAXA")):
                 for motor, value in (data.get(key) or {}).items():
-                    if (motor not in ("DET_POL", "DET_AZ")
+                    if (motor not in MOTORS
                             or isinstance(value, bool)
                             or not math.isfinite(float(value))
                             or float(value) < 0):
@@ -1334,8 +1338,8 @@ class Handler(BaseHTTPRequestHandler):
                         f"{word} {motor} {format_angle(float(value))}")
         except (ValueError, TypeError, AttributeError):
             self._send_json(400, {"error": "expected non-negative numbers "
-                                          "under 'maxv'/'maxa' for DET_POL "
-                                          "and/or DET_AZ"})
+                                          "under 'maxv'/'maxa' for "
+                                          + ", ".join(MOTORS)})
             return
         if not commands:
             self._send_json(400, {"error": "expected 'maxv' and/or 'maxa'"})
