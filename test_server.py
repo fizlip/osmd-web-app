@@ -356,11 +356,11 @@ class ConfigureTest(unittest.TestCase):
     def test_pulse_sends_raw_step_command(self):
         sent = []
         patch.object(server.Handler.manager, "send",
-                     lambda cmd, acks=None: (sent.append(cmd), (True, "OK"))[1]
-                     ).start()
+                     lambda cmd, acks=None:
+                     (sent.append((cmd, acks)), (True, "OK"))[1]).start()
         code, _ = self.api("/api/pulse", {"motor": "LIGHT_AZ", "steps": -1})
         self.assertEqual(code, 200)
-        self.assertEqual(sent, ["PULSE LIGHT_AZ -1"])
+        self.assertEqual(sent, [("PULSE LIGHT_AZ -1", ["LIGHT_AZ OK"])])
         for bad in ({"motor": "GRATING", "steps": 1},
                     {"motor": "DET_POL", "steps": 0},
                     {"motor": "DET_POL", "steps": 1.5},

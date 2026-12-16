@@ -1328,7 +1328,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _pulse(self, data):
         """Raw step jog: {"motor": "DET_POL", "steps": -1}
-        -> sends 'PULSE DET_POL -1', which ends with a bare 'OK'."""
+        -> sends 'PULSE DET_POL -1'; the firmware replies
+        'SUCCESS: PULSE DET_POL -1', a telemetry line, then 'DET_POL OK'."""
         if self.run is not None and self.run.running:
             self._send_json(409, {"error": "repeatability test running"})
             return
@@ -1343,7 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
                                   + ", ".join(MOTORS) + ") and a non-zero "
                                   "integer 'steps'"})
             return
-        ok, text = self.manager.send(f"PULSE {motor} {steps}", acks=["OK"])
+        ok, text = self.manager.send(f"PULSE {motor} {steps}",
+                                     acks=[f"{motor} OK"])
         self._send_json(200, {"ok": ok, "response": text})
 
     def _configure(self, data):

@@ -110,7 +110,9 @@ a browser and relays it to an Arduino over USB serial.
   `{"motor": "DET_POL", "steps": 1}` — up/down move `POL` ±1, left/right
   move `AZ` ±1, and the motor prefix follows the selected ring (`DET_*`
   inner, `LIGHT_*` outer). Each becomes a `PULSE <motor> <steps>` serial
-  command ending with a bare `OK`. The scene's readouts advance by
+  command; the firmware replies `SUCCESS: PULSE <cmd>` immediately, a
+  `steps=<n> enc=<n>` telemetry line when the jog finishes, then a
+  `<MOTOR> OK` completion marker. The scene's readouts advance by
   `steps / steps-per-degree` (the scale configured on `/configure`,
   fetched again whenever the window regains focus).
 - Motor limits: the "Motor limits" block in the controls page's right
